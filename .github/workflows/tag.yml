@@ -9,7 +9,6 @@ jobs:
     name: Test
     uses: ./.github/workflows/ci.yml
 
-  # Public repos cannot use RapidataAI/.github-private; this mirrors its tag-release@v1.
   tag:
     name: Tag
     needs: [test]
