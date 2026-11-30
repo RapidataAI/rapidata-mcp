@@ -285,10 +285,11 @@ automerges minor and patch bumps once CI is green: the tests (including the SDK 
 check) and the image smoke test. A bump that adds or drops an SDK function fails the
 coverage test, lists the functions in the run summary, and waits for a human.
 
-Every push to `main` is a version: `build-image.yml` tags the commit
-`YYYY.MM.DD.HHMM-<sha7>` (UTC), builds and smoke-tests the image under that same tag,
-and pushes it. Deploys go through Poseidon's Releases: the `rapidata-mcp` ReleaseTarget
-picks up the new tag and writes it into the `infrastructure` overlays, which ArgoCD syncs.
+Every push to `main` is a version: once CI passes, `tag.yml` tags the commit
+`YYYY.MM.DD.HHMM-<sha7>` (UTC). Poseidon then dispatches `build.yml`, which builds and
+pushes the image under that same tag. Deploys go through Poseidon's Releases: the
+`rapidata-mcp` ReleaseTarget writes the new tag into the `infrastructure` overlays,
+which ArgoCD syncs.
 
 `--build-arg RAPIDATA_MCP_IMAGE_TAG=2026.11.12.1640-0a5dfdf` names the build; CI passes
 the version. The server reports it with the installed SDK version, e.g.

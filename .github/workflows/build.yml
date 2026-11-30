@@ -1,0 +1,28 @@
+name: Build Release
+run-name: build ${{ inputs.poseidon_build || inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+      poseidon_build:
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  image:
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    uses: RapidataAI/.github-private/.github/workflows/build-image.yml@v1
+    with:
+      tag: ${{ inputs.tag }}
+      image_name: rapidataai/rapidata-mcp
+      dockerfile: Dockerfile
+      context: .
+      build_args: RAPIDATA_MCP_IMAGE_TAG=${{ inputs.tag }}
+    secrets: inherit
