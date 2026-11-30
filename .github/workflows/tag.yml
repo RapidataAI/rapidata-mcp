@@ -9,6 +9,7 @@ jobs:
     name: Test
     uses: ./.github/workflows/ci.yml
 
+  # Public repos cannot use RapidataAI/.github-private; this mirrors its tag-release@v1.
   tag:
     name: Tag
     needs: [test]
@@ -17,4 +18,40 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: RapidataAI/.github-private/actions/tag-release@v1
+      - name: Create tag
+        uses: actions/github-script@v8
+        env:
+          SHA: ${{ github.sha }}
+        with:
+          script: |
+            const { SHA } = process.env;
+            const ts = new Date().toISOString();
+            const stamp = `${ts.slice(0, 4)}.${ts.slice(5, 7)}.${ts.slice(8, 10)}.${ts.slice(11, 13)}${ts.slice(14, 16)}`;
+            const tag = `${stamp}-${SHA.slice(0, 7)}`;
+            const { owner, repo } = context.repo;
+
+            async function readTaggedCommit() {
+              try {
+                const { data } = await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
+                if (data.object.type !== 'tag') return data.object.sha;
+                const { data: annotated } = await github.rest.git.getTag({ owner, repo, tag_sha: data.object.sha });
+                return annotated.object.sha;
+              } catch (err) {
+                if (err.status === 404) return null;
+                throw err;
+              }
+            }
+
+            try {
+              await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${tag}`, sha: SHA });
+              core.notice(`Tagged ${SHA} as ${tag}`);
+            } catch (err) {
+              if (err.status !== 422) throw err;
+              const existing = await readTaggedCommit();
+              if (existing === null) throw err;
+              if (existing !== SHA) {
+                core.setFailed(`${tag} already points at ${existing}, not ${SHA}; release tags never move`);
+                return;
+              }
+              core.notice(`${tag} already on ${SHA}`);
+            }

@@ -12,17 +12,65 @@ on:
         type: string
         default: ""
 
+env:
+  REGION: europe-west4
+  GAR_LOCATION: europe-west4-docker.pkg.dev/${{ secrets.GCP_COMMON_PROJECT_ID }}/rapidata-internal
+  IMAGE_NAME: rapidataai/rapidata-mcp
+
+# Public repos cannot call RapidataAI/.github-private; this mirrors its build-image.yml@v1.
 jobs:
   image:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
-      packages: write
-    uses: RapidataAI/.github-private/.github/workflows/build-image.yml@v1
-    with:
-      tag: ${{ inputs.tag }}
-      image_name: rapidataai/rapidata-mcp
-      dockerfile: Dockerfile
-      context: .
-      build_args: RAPIDATA_MCP_IMAGE_TAG=${{ inputs.tag }}
-    secrets: inherit
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check secrets
+        env:
+          PROJECT_ID: ${{ secrets.GCP_COMMON_PROJECT_ID }}
+        run: |
+          [ -n "$PROJECT_ID" ] || { echo "::error::GCP_COMMON_PROJECT_ID is empty"; exit 1; }
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Authenticate to GCP
+        id: auth_gar
+        uses: google-github-actions/auth@v3
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Login to GAR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGION }}-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth_gar.outputs.access_token }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.GAR_LOCATION }}/${{ env.IMAGE_NAME }}
+          tags: type=raw,value=${{ inputs.tag }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          build-args: RAPIDATA_MCP_IMAGE_TAG=${{ inputs.tag }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
