@@ -171,7 +171,7 @@ Run the standard authorization-code flow with PKCE:
 
 The resulting access token's `sub` claim is the Rapidata **CustomerId**. The server exchanges it
 ([RFC 8693](https://datatracker.ietf.org/doc/html/rfc8693)) for an API token and sends only that
-token to the Rapidata API gateway, which scopes orders/assets to that customer.
+token to the Rapidata API gateway, which scopes jobs/assets to that customer.
 
 ### What the server validates
 
