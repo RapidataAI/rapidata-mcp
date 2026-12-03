@@ -1,8 +1,8 @@
-"""Shaping of order results for return over MCP.
+"""Shaping of job results for return over MCP.
 
 Raw results carry one ``detailedResults`` entry per individual response — each
 with the annotator's country, language, demographics and reliability score.
-For an order with thousands of responses that payload is far too large to hand
+For a job with thousands of responses that payload is far too large to hand
 back to an agent verbatim, so detail is dropped unless explicitly requested and
 the datapoint list is capped.
 """
@@ -22,7 +22,7 @@ def summarize_results(
     include_details: bool = False,
     max_datapoints: int = 50,
 ) -> dict[str, Any]:
-    """Return a JSON-serialisable summary of an order's results.
+    """Return a JSON-serialisable summary of a job's results.
 
     Args:
         results: The raw results from the SDK.
