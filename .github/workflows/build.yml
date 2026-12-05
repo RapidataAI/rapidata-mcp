@@ -38,7 +38,7 @@ jobs:
           [ -n "$PROJECT_ID" ] || { echo "::error::GCP_COMMON_PROJECT_ID is empty"; exit 1; }
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Authenticate to GCP
         id: auth_gar
