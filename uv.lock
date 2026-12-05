@@ -1712,7 +1712,7 @@ wheels = [
 
 [[package]]
 name = "rapidata"
-version = "3.31.6"
+version = "3.31.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "authlib" },
@@ -1735,9 +1735,9 @@ dependencies = [
     { name = "tinytag" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/87/10/f902d69bd2e1dacec3c8e57402f429c0e1c723e120ee95e7e94fd2caa249/rapidata-3.31.6.tar.gz", hash = "sha256:b392bf9626ebc796162d29a05b2c327a58f080d54ff37f987dd15daf70c30b65", size = 1088281, upload-time = "2026-11-20T16:41:23.537Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/21/18f348c0dfe6f94e3a21dde4cdf7223b7923e0336211fba317b6fcd7b2dc/rapidata-3.31.10.tar.gz", hash = "sha256:ae35ab8a9d6205cc5b16afcbc01700ba285346717db282eebdda91bca01d63a5", size = 1098036, upload-time = "2026-12-05T10:30:38.589Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/de/5cb47190000211ce337797a4abad063946e884d899f8e8860e32dfe99bf1/rapidata-3.31.6-py3-none-any.whl", hash = "sha256:838e193bfebeeb490e8e7de6059f741f955e0b009f8dabe49861be879588c6d7", size = 3902715, upload-time = "2026-11-20T16:41:21.496Z" },
+    { url = "https://files.pythonhosted.org/packages/12/13/b794739953e5acc58d03c366e3707a0c2ee1698edd681f7713a4d757ca62/rapidata-3.31.10-py3-none-any.whl", hash = "sha256:196f1501c3f46099f07a9ac9fafc14f854f6d7401f48e3c2433217e190a173d3", size = 3937418, upload-time = "2026-12-05T10:30:36.783Z" },
 ]
 
 [[package]]
@@ -1775,7 +1775,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.27.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.27.0" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8.0" },
-    { name = "rapidata", specifier = "==3.31.6" },
+    { name = "rapidata", specifier = "==3.31.10" },
     { name = "starlette", specifier = ">=0.40.0" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0" },
     { name = "typing-extensions", specifier = ">=4.12" },
