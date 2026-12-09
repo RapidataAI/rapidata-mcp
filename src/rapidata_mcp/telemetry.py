@@ -1,4 +1,4 @@
-"""OpenTelemetry traces for the MCP server.
+"""OpenTelemetry traces and logs for the MCP server.
 
 Every tool call is one span carrying the tool, the caller and its outcome; every
 Rapidata API call made during it is a child span whose ``traceparent`` the backend
@@ -7,6 +7,7 @@ continues, so one trace runs from the chat down to the backend's own spans.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
@@ -19,6 +20,8 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
 
 SERVICE_NAME = "rapidata-mcp-service"
@@ -37,17 +40,36 @@ def configure_tracing(version: str) -> TracerProvider | None:
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
         OTLPSpanExporter,
     )
-    from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-    resource = Resource.create(
-        {"service.name": SERVICE_NAME, "service.version": version}
-    )
-    provider = TracerProvider(resource=resource)
+    provider = TracerProvider(resource=_resource(version))
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
     trace.set_tracer_provider(provider)
     return provider
+
+
+def configure_logging(version: str) -> LoggerProvider | None:
+    """Send the root logger's records to ``OTEL_EXPORTER_OTLP_ENDPOINT`` instead of
+    stderr; without it logging stays as configured."""
+    if not os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        return None
+    from opentelemetry._logs import set_logger_provider
+    from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
+    from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+
+    provider = LoggerProvider(resource=_resource(version))
+    provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
+    set_logger_provider(provider)
+    logging.getLogger().handlers = [LoggingHandler(logger_provider=provider)]
+    return provider
+
+
+def _resource(version: str) -> Resource:
+    from opentelemetry.sdk.resources import Resource
+
+    return Resource.create({"service.name": SERVICE_NAME, "service.version": version})
 
 
 def trace_api_calls(client_header: str) -> None:

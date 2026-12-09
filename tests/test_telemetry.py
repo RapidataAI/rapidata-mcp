@@ -162,3 +162,26 @@ def test_a_draft_call_records_the_setup_review(spans):
     assert attributes["rapidata.task_feedback.created"] is False
     assert list(attributes["rapidata.task_feedback.kinds"]) == ["unclear"]
     assert "rapidata.job_definition_id" not in attributes
+
+
+@pytest.mark.parametrize("endpoint", ["", "http://collector:4317"])
+def test_logs_export_only_with_an_endpoint(monkeypatch, endpoint):
+    import logging
+
+    from opentelemetry.sdk._logs import LoggingHandler
+
+    from rapidata_mcp.telemetry import configure_logging
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        provider = configure_logging("test")
+        exported = [h for h in root.handlers if isinstance(h, LoggingHandler)]
+        if endpoint:
+            assert provider is not None and root.handlers == exported
+            provider.shutdown()
+        else:
+            assert provider is None and not exported
+    finally:
+        root.handlers = before

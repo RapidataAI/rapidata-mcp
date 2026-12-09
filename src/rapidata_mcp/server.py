@@ -56,6 +56,7 @@ from rapidata_mcp.auth import (
     TokenExchanger,
 )
 from rapidata_mcp.telemetry import (
+    configure_logging,
     configure_tracing,
     trace_api_calls,
     trace_tool_calls,
@@ -586,12 +587,16 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    log_provider = configure_logging(server_version())
     settings = Settings.from_env()
     app = build_app(settings)
 
     import uvicorn
 
-    uvicorn.run(app, host=settings.host, port=settings.port)
+    # log_config=None leaves uvicorn's loggers on the root handler, so they export too.
+    uvicorn.run(app, host=settings.host, port=settings.port, log_config=None)
+    if log_provider is not None:
+        log_provider.shutdown()
 
 
 if __name__ == "__main__":
