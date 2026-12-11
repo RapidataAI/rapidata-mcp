@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
+from mcp.server.fastmcp.exceptions import ToolError
 from opentelemetry import propagate, trace
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
@@ -30,6 +31,9 @@ _tracer = trace.get_tracer("rapidata_mcp")
 _client_header = "rapidata-mcp"
 
 _JOB_ID_KEYS = ("job_id", "job_definition_id")
+
+# A 401 is the API refusing the token this server exchanged for the caller's.
+_SERVER_FAULT_4XX = frozenset({401, 408, 429})
 
 
 def configure_tracing(version: str) -> TracerProvider | None:
@@ -174,8 +178,9 @@ def trace_tool_calls(mcp: FastMCP) -> None:
             try:
                 result = await call_tool(name, arguments, *args, **kwargs)
             except Exception as e:
-                span.set_attribute("rapidata.mcp.outcome", "error")
-                span.set_attribute("error.type", type(e).__name__)
+                outcome, error_type = _classify_failure(e)
+                span.set_attribute("rapidata.mcp.outcome", outcome)
+                span.set_attribute("error.type", error_type)
                 raise
             span.set_attribute("rapidata.mcp.outcome", "ok")
             if isinstance(result, tuple) and isinstance(result[-1], Mapping):
@@ -184,6 +189,20 @@ def trace_tool_calls(mcp: FastMCP) -> None:
             return result
 
     manager.call_tool = traced_call
+
+
+def _classify_failure(error: Exception) -> tuple[str, str]:
+    """``refused`` if the caller's input failed the call, else ``error``; and the type
+    raised, unwrapped from FastMCP's ToolError. A bare ToolError is an unknown tool."""
+    cause = error.__cause__ if isinstance(error, ToolError) else error
+    if cause is None:
+        return "refused", type(error).__name__
+    status = getattr(cause, "status_code", None)
+    rejected = isinstance(status, int) and 400 <= status < 500
+    refused = isinstance(cause, ValueError) or (
+        rejected and status not in _SERVER_FAULT_4XX
+    )
+    return ("refused" if refused else "error"), type(cause).__name__
 
 
 def _set_caller(span: Span, mcp: FastMCP) -> None:

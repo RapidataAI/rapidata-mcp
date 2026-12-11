@@ -108,9 +108,72 @@ def test_a_failed_tool_call_records_the_error(spans):
 
     (tool,) = spans()
     assert tool.attributes is not None
-    assert tool.attributes["rapidata.mcp.outcome"] == "error"
-    assert tool.attributes["error.type"] == "ToolError"
+    assert tool.attributes["rapidata.mcp.outcome"] == "refused"
+    assert tool.attributes["error.type"] == "ValueError"
     assert tool.attributes["rapidata.job_definition_id"] == "jd_1"
+
+
+class ApiError(Exception):
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+class TokenExchangeError(RuntimeError):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("raised", "outcome", "error_type"),
+    [
+        (ApiError(403), "refused", "ApiError"),
+        (ApiError(404), "refused", "ApiError"),
+        (ApiError(401), "error", "ApiError"),
+        (ApiError(503), "error", "ApiError"),
+        (TokenExchangeError("invalid_scope"), "error", "TokenExchangeError"),
+        (KeyError("id"), "error", "KeyError"),
+    ],
+)
+def test_a_failure_says_whether_the_callers_input_caused_it(
+    spans, raised, outcome, error_type
+):
+    mcp = FastMCP("test")
+
+    @mcp.tool()
+    def get_job_status(job_id: str) -> dict[str, Any]:
+        raise raised
+
+    trace_tool_calls(mcp)
+    with pytest.raises(ToolError):
+        asyncio.run(mcp.call_tool("get_job_status", {"job_id": "job_1"}))
+
+    (tool,) = spans()
+    attributes = dict(tool.attributes or {})
+    assert (attributes["rapidata.mcp.outcome"], attributes["error.type"]) == (
+        outcome,
+        error_type,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "error_type"),
+    [
+        ("get_job_status", {"job_id": 5}, "ValidationError"),
+        ("create_classification_task", {}, "ToolError"),
+    ],
+)
+def test_a_call_the_tool_list_does_not_allow_is_refused(
+    spans, name, arguments, error_type
+):
+    mcp = _server([])
+
+    with pytest.raises(ToolError):
+        asyncio.run(mcp.call_tool(name, arguments))
+
+    (tool,) = spans()
+    attributes = dict(tool.attributes or {})
+    assert attributes["rapidata.mcp.outcome"] == "refused"
+    assert attributes["error.type"] == error_type
 
 
 def test_sdk_api_calls_carry_the_trace_and_the_client(spans, monkeypatch):
@@ -144,7 +207,7 @@ def test_a_draft_call_records_the_setup_review(spans):
     mcp = FastMCP("test")
 
     @mcp.tool()
-    def create_comparison_task(force: bool = False) -> dict[str, Any]:
+    def create_comparison_job_definition(force: bool = False) -> dict[str, Any]:
         return {
             "job_definition_id": "",
             "created": False,
@@ -153,7 +216,7 @@ def test_a_draft_call_records_the_setup_review(spans):
         }
 
     trace_tool_calls(mcp)
-    asyncio.run(mcp.call_tool("create_comparison_task", {"force": True}))
+    asyncio.run(mcp.call_tool("create_comparison_job_definition", {"force": True}))
 
     (tool,) = spans()
     attributes = dict(tool.attributes or {})

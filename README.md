@@ -18,23 +18,33 @@ Tasks run as **jobs** on Rapidata: a create tool produces a **job definition** (
 |---|---|
 | `upload_media` | Turn media into **asset references**: imports public URLs or ChatGPT attachments, or opens an upload link for local files. **No spend.** |
 | `list_uploads` | The references of the files uploaded to an upload link. |
-| `create_classification_task` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `keep_option_order` stops shuffling the options (for scales). |
-| `create_comparison_task` | Pairwise comparison (choose between two). Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. |
+| `create_classification_job_definition` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `keep_option_order` stops shuffling the options (for scales). |
+| `create_comparison_job_definition` | Pairwise comparison (choose between two). Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `a_b_names` names the two sides in the results. |
 | `start_job` | Run a draft job definition — **the single step that spends.** `audience_id` (default `global`, or a curated or dashboard-built audience) and optional `filters` (countries, languages). |
 | `get_job_status` | Status and percent done. |
 | `get_job_results` | Partial once paused, final once complete; **never blocks.** |
 | `list_jobs` | Your most recent jobs. |
 | `pause_job` / `resume_job` | Stop collecting (and spending), and continue. |
 | `get_account_balance` | Credit left, spend this period, spending cap, amount owed. |
+| `get_guide` | One of the guides the pinned `rapidata` SDK bundles, as markdown: task design rules, settings, filters, audiences, benchmarks. Read-only. |
 
-Both create tools take the same core parameters: the **question** (`instruction`), optional per-datapoint **`contexts`** (text shown alongside the question), **`responses_per_datapoint`**, and — classification only — the **`answer_options`**. Media is given as asset references: `comparison_pairs` (two per pair, required) for comparison, and `datapoint_references` for classification — where it is **optional**, for a genuinely text-only question: omit it and the crowd answers the instruction on its own against a generic placeholder image.
+Both create tools take the **question** (`instruction`), **`responses_per_datapoint`**, classification also the **`answer_options`**, and the items as **`datapoints`**: one object per datapoint, so a missing entry can never shift the others' fields onto the wrong item.
+
+| Field | Classification | Comparison |
+|---|---|---|
+| `media` | One asset reference. | Two asset references, `[a, b]`. |
+| `context` | Optional text shown with the question, e.g. the prompt an image was made from. | Same. |
+| `media_context` | Optional list of up to 10 asset references shown next to the item for reference. | Same. |
+| `metadata` | Optional string keys and values, never shown to annotators; they come back with the datapoint's results. | Same. |
+
+Classification's `datapoints` is **optional**, for a genuinely text-only question: omit it and the crowd answers the instruction on its own against a generic placeholder image.
 
 How many responses a task collects follows the SDK's stopping rules:
 
 | Tool | Default | Options |
 |---|---|---|
-| `create_comparison_task` | Adaptive stopping (`AdaptiveStopping()`): each pair collects until its result is clear, about 21 responses on average (7 for a clear pair, around 31 for a close one), capped at 100. | `responses_per_datapoint` for exactly that many per pair. |
-| `create_classification_task` | 10 responses per item. | `responses_per_datapoint` for another fixed count, at least 10. |
+| `create_comparison_job_definition` | Adaptive stopping (`AdaptiveStopping()`): each pair collects until its result is clear, about 21 responses on average (7 for a clear pair, around 31 for a close one), capped at 100. | `responses_per_datapoint` for exactly that many per pair. |
+| `create_classification_job_definition` | 10 responses per item. | `responses_per_datapoint` for another fixed count, at least 10. |
 
 ### Setup review before the draft
 
@@ -69,12 +79,12 @@ flowchart LR
   user["User's browser"] -->|"GET /upload/{id}#t=…"| mcp
   user -->|"POST /asset/upload-session/{id}/file"| api
   agent -->|"list_uploads"| mcp
-  agent -->|"create_*_task(references)"| mcp
+  agent -->|"create_*_job_definition(datapoints)"| mcp
 ```
 
 Two invariants hold across the tool layer:
 
-- **Spending is explicit.** Creating a task never spends. `create_*` returns a draft with
+- **Spending is explicit.** Creating a job definition never spends. `create_*` returns a draft with
   `confirmation_required` and `total_responses` (the most responses the draft can collect, which is
   what Rapidata's estimate counts; under adaptive stopping that is 100 per pair, while a pair
   usually needs about 21) as the honest cost driver; `start_job` is the only step that spends. The create response instructs the agent to
@@ -85,6 +95,12 @@ Two invariants hold across the tool layer:
   snapshot if the job is paused, and a pollable `result_status` (`not_started`, `collecting`,
   `manual_review`, …) while it is still processing. Per-annotator detail is dropped unless
   `include_details=true`, and the datapoint list is capped (`max_datapoints`).
+
+### Guides
+
+`get_guide(topic)` returns a guide the pinned `rapidata` wheel bundles (`python -m rapidata skill <topic>`), because a tool description is the only text every client shows its model: Claude.ai, Claude Desktop chat and Codex apps drop server instructions. Flows and signals have no tools here, so their guides are not served. The guides teach SDK code; a preface tells the agent that their rules, filters and settings apply to the tools while their code does not. The `capabilities` guide is rendered for the caller's organization (`GET /organizations/{org}/capabilities` with the exchanged token).
+
+Each guide ends with `Guide code: <first 8 hex of the guide's SHA-256>`. A tool gated on a guide takes that code as `guide_code` and refuses a call without it, naming the guide to read; no tool is gated yet. The code is never written in a tool description, an example or an error message.
 
 ## Beyond these tools: the full SDK
 
@@ -233,7 +249,7 @@ instructions, such as Claude Code, also get it on the last line of those instruc
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | Bind address. |
 | `LOG_LEVEL` | `INFO` | Logging level. |
 | `RAPIDATA_MCP_IMAGE_TAG` | _(unset → `dev`)_ | Set by the image build to the tag it pushes. The server reports it, with the rapidata SDK version, as its version. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset → no export)_ | OTLP/gRPC collector for the traces: one span per tool call (service `rapidata-mcp-service`), a child span per API call, continued by the backend. A create call's span carries `rapidata.task_feedback.check`, `.created`, `.kinds` and `.force`. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset → no export)_ | OTLP/gRPC collector for the traces: one span per tool call (service `rapidata-mcp-service`), a child span per API call, continued by the backend. A tool call's `rapidata.mcp.outcome` is `ok`, `refused` (the caller's input failed it: a bad argument, an id it cannot access, an outdated tool list) or `error`, which the failure alert counts; `error.type` names the exception the tool raised. A create call's span carries `rapidata.task_feedback.check`, `.created`, `.kinds` and `.force`. |
 | `RAPIDATA_MCP_AUTH_DISABLED` | _(unset)_ | **Local dev only.** Serve without auth using ambient SDK credentials (`RAPIDATA_CLIENT_ID` / `RAPIDATA_CLIENT_SECRET`). |
 
 ## Endpoints
@@ -313,7 +329,10 @@ client ──Bearer JWT──▶ /mcp ──▶ RequireAuth ─▶ FastMCP tools
           /.well-known/oauth-protected-resource   RapidataClient(token=api token) ─▶ Rapidata API gateway
 ```
 
-- `tools.py` — the 9 tools; transport- and auth-agnostic, resolved through a `ClientProvider`.
+- `tools.py` — the tools; transport- and auth-agnostic, resolved through a `ClientProvider`. Every
+  tool runs in a worker thread with the caller's context, so a slow call never holds the event loop
+  that answers `/health`.
+- `guides.py` — the SDK's bundled guides and their codes, for `get_guide`.
 - `uploads.py` — asset-reference checks and the API's upload-session endpoints.
 - `auth.py` — the client-resolution seam (`ExchangedTokenProvider` for hosted, `EnvClientProvider`
   for local dev).

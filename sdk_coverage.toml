@@ -6,13 +6,13 @@ functions = [
   "RapidataAssetManager.upload",
 ]
 
-[exposed.create_classification_task]
+[exposed.create_classification_job_definition]
 functions = [
   "RapidataJobManager.create_classification_job_definition",
   "RapidataJobDefinition.estimated_cost",
 ]
 
-[exposed.create_comparison_task]
+[exposed.create_comparison_job_definition]
 functions = [
   "RapidataJobManager.create_compare_job_definition",
   "RapidataJobDefinition.estimated_cost",
