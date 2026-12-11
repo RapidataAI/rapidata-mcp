@@ -659,8 +659,15 @@ def register_tools(
             Field(description=_SETTINGS_DESCRIPTION),
         ] = None,
         force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
+        guide_code: Annotated[
+            str | None,
+            Field(description="The code at the end of get_guide('classification')."),
+        ] = None,
     ) -> DraftResult:
         """Create a classification job definition: humans pick one answer per item.
+
+        Call get_guide('classification') first and pass the code at its end as
+        ``guide_code``; without it the call is refused.
 
         Media goes in as asset references from ``upload_media``, never as URLs or
         paths. Leave ``datapoints`` out only for a text-only question: never as a
@@ -673,6 +680,7 @@ def register_tools(
         and expects you to confirm the cost with the user, then call ``start_job``,
         which picks who answers.
         """
+        guides.require_code("classification", guide_code)
         items = (
             _SdkDatapoints.split(datapoints)
             if datapoints
@@ -766,8 +774,15 @@ def register_tools(
             Field(description=_SETTINGS_DESCRIPTION),
         ] = None,
         force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
+        guide_code: Annotated[
+            str | None,
+            Field(description="The code at the end of get_guide('comparison')."),
+        ] = None,
     ) -> DraftResult:
         """Create a comparison job definition: humans choose between two items.
+
+        Call get_guide('comparison') first and pass the code at its end as
+        ``guide_code``; without it the call is refused.
 
         Useful for evaluating or ranking outputs (e.g. which of two images better
         matches a prompt). Like classification, Rapidata first reviews the setup
@@ -777,6 +792,7 @@ def register_tools(
         datapoint's ``media`` holds exactly two asset references from
         ``upload_media`` (never URLs or paths). ``start_job`` picks who answers.
         """
+        guides.require_code("comparison", guide_code)
         items = _SdkDatapoints.split(datapoints)
 
         from rapidata import AdaptiveStopping

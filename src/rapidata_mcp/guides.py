@@ -54,6 +54,14 @@ class Guides:
             "asks for guide_code takes it."
         )
 
+    def require_code(self, topic: str, guide_code: str | None) -> None:
+        """Refuse a gated call that does not carry the code at the end of the guide."""
+        if (guide_code or "").strip().lower() != self._derive_code(topic):
+            raise ValueError(
+                f"call get_guide('{topic}') first, then pass the guide code at its end "
+                "as guide_code"
+            )
+
     def _derive_code(self, topic: str) -> str:
         return hashlib.sha256(self._texts[topic].encode("utf-8")).hexdigest()[:8]
 
