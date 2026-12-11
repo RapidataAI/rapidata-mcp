@@ -6,13 +6,13 @@ functions = [
   "RapidataAssetManager.upload",
 ]
 
-[exposed.create_classification_task]
+[exposed.create_classification_job_definition]
 functions = [
   "RapidataJobManager.create_classification_job_definition",
   "RapidataJobDefinition.estimated_cost",
 ]
 
-[exposed.create_comparison_task]
+[exposed.create_comparison_job_definition]
 functions = [
   "RapidataJobManager.create_compare_job_definition",
   "RapidataJobDefinition.estimated_cost",
@@ -66,6 +66,7 @@ functions = [
 [left_out.benchmarks]
 why = "Benchmarks and leaderboards need many model outputs uploaded and organized, which the dashboard and SDK do better than a chat."
 functions = [
+  "BenchmarkViewResult.url",
   "BenchmarkParticipant.clear_price",
   "BenchmarkParticipant.delete",
   "BenchmarkParticipant.deprecate",
@@ -106,6 +107,7 @@ functions = [
   "RapidataBenchmarkManager.create_new_benchmark",
   "RapidataBenchmarkManager.find_benchmarks",
   "RapidataBenchmarkManager.get_benchmark_by_id",
+  "RapidataBenchmarkManager.query_benchmark_view",
   "RapidataLeaderboard.excluded_tags",
   "RapidataLeaderboard.get_standings",
   "RapidataLeaderboard.get_win_loss_matrix",
@@ -147,6 +149,22 @@ functions = [
   "RapidataJobDefinition.validation_set_id",
   "RapidataJobDefinition.wait_until_ready",
   "RapidataJobManager.find_job_definitions",
+]
+
+[left_out.revising_job_definitions]
+why = "Revising a job definition from feedback gets its own tools, revise_job_definition and get_revision, with the other job-definition tools."
+functions = [
+  "RapidataJobDefinition.revise",
+  "RapidataJobRevision.accept",
+  "RapidataJobRevision.download_screenshots",
+  "RapidataJobRevision.failure_category",
+  "RapidataJobRevision.failure_message",
+  "RapidataJobRevision.instruction",
+  "RapidataJobRevision.preview_url",
+  "RapidataJobRevision.screenshots",
+  "RapidataJobRevision.state",
+  "RapidataJobRevision.summary",
+  "RapidataJobRevision.wait",
 ]
 
 [left_out.other_task_types]

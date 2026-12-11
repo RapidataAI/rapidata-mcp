@@ -1,10 +1,10 @@
 """The Rapidata MCP tool layer.
 
-Exposes a small, curated set of tools that let an MCP-capable agent run human
-labeling tasks on Rapidata: upload media as asset references, create a
-classification or comparison job definition from them (a draft, no spend), start
-it on an audience (the single money-spending step), follow, pause and resume it,
-and fetch shaped results.
+Exposes the tools that let an MCP-capable agent run human labeling jobs on
+Rapidata: upload media as asset references, create a classification or comparison
+job definition from them (a draft, no spend), start it on an audience (the single
+money-spending step), follow, pause and resume it, fetch shaped results, and read
+Rapidata's guides.
 
 The create step never spends: it produces a *draft job definition* and asks the
 caller to confirm with the user before ``start_job`` runs it on an audience.
@@ -20,23 +20,28 @@ behaviour is otherwise identical regardless of how the client is resolved.
 from __future__ import annotations
 
 import contextvars
+import functools
 import logging
 import os
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import quote
 
 import httpx
+from anyio import CapacityLimiter, to_thread
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BeforeValidator, Field
 from typing_extensions import NotRequired, TypedDict
 
 from rapidata_mcp.auth import ClientProvider
+from rapidata_mcp.guides import Guides, GuideTopic
 from rapidata_mcp.results import summarize_results
+from rapidata_mcp.settings import SettingsTable
 from rapidata_mcp.uploads import UploadSessions, check_reference, is_http_url
 
 if TYPE_CHECKING:
@@ -100,11 +105,13 @@ _ADAPTIVE_TYPICAL = (
 )
 
 TASK_FEEDBACK_SCOPE = "job:task-feedback"
-# The review takes at most 10 datapoints. Waiting on it blocks the event loop, and
-# with it the 1 s /health probes, so it gets less than the backend's own 15 s.
 _FEEDBACK_DATAPOINTS = 10
 _FEEDBACK_TIMEOUT_S = 10.0
 _reviews = ThreadPoolExecutor(max_workers=16, thread_name_prefix="task-feedback")
+
+# Tool calls run in worker threads so a slow one never stalls the event loop, which
+# also answers the /health probes; token checks keep anyio's default threads.
+_TOOL_THREADS = 32
 
 _OUTDATED_TOOLS = (
     "Your client is showing an outdated list of Rapidata tools. Ask the user to start "
@@ -118,9 +125,31 @@ _FORCE_DESCRIPTION = (
 )
 
 _USE_REFERENCES = (
-    "Pass the references to create_classification_task (datapoint_references) or "
-    "create_comparison_task (comparison_pairs); they take nothing else."
+    "Pass each reference as media in the datapoints of "
+    "create_classification_job_definition or create_comparison_job_definition; "
+    "they take nothing else."
 )
+
+_CONTEXT_DESCRIPTION = (
+    "Text shown with the question for this datapoint, e.g. the prompt an image was "
+    "made from: one sentence under 150 characters."
+)
+_MEDIA_CONTEXT_DESCRIPTION = (
+    "Up to 10 asset references shown next to the datapoint for reference, e.g. the "
+    "original of an edited image."
+)
+_METADATA_DESCRIPTION = (
+    "Your own keys and values, never shown to annotators. They come back with this "
+    "datapoint in the results, to join them with your data."
+)
+
+_SETTINGS_DESCRIPTION = (
+    "Display and behavior settings, each true or a number. Leave it out unless a case "
+    "in get_guide for this job type fits."
+)
+_SETTINGS = SettingsTable.load()
+ClassificationSettings = _SETTINGS.build_model("classification")
+ComparisonSettings = _SETTINGS.build_model("comparison")
 
 
 # ChatGPT's file object; its app review rejects a schema that drops one of the four
@@ -155,6 +184,47 @@ class UploadList(TypedDict):
     upload_session_id: str
     assets: list[AssetReference]
     next_step: str
+
+
+_Context = Annotated[str | None, Field(description=_CONTEXT_DESCRIPTION)]
+_MediaContext = Annotated[
+    list[str] | None,
+    Field(min_length=1, max_length=10, description=_MEDIA_CONTEXT_DESCRIPTION),
+]
+_Metadata = Annotated[dict[str, str] | None, Field(description=_METADATA_DESCRIPTION)]
+
+
+class Datapoint(TypedDict):
+    media: Annotated[
+        str,
+        Field(
+            description=(
+                "The asset reference of the item to label, as upload_media or "
+                "list_uploads returned it; never a URL or a file path."
+            )
+        ),
+    ]
+    context: NotRequired[_Context]
+    media_context: NotRequired[_MediaContext]
+    metadata: NotRequired[_Metadata]
+
+
+class ComparisonDatapoint(TypedDict):
+    media: Annotated[
+        list[str],
+        Field(
+            min_length=2,
+            max_length=2,
+            description=(
+                "The asset references of the two items to choose between, [a, b], "
+                "as upload_media or list_uploads returned them; never URLs or file "
+                "paths."
+            ),
+        ),
+    ]
+    context: NotRequired[_Context]
+    media_context: NotRequired[_MediaContext]
+    metadata: NotRequired[_Metadata]
 
 
 class TaskFeedback(TypedDict):
@@ -276,18 +346,14 @@ def register_tools(
             clients work without the tools knowing about the auth model.
         api_url: Base URL of the Rapidata API the upload sessions live on.
         public_url: This server's public origin, which serves the upload page.
-        http: HTTP client for the upload-session calls.
+        http: HTTP client for the upload-session and capabilities calls.
     """
     sessions = UploadSessions(api_url, http)
+    guides = Guides(api_url, http)
     public_url = public_url.rstrip("/")
 
     def _client():
         return provider_factory().get_client()
-
-    def _uploaded(reference: str, where: str) -> UploadedAsset:
-        from rapidata import UploadedAsset
-
-        return UploadedAsset(name=check_reference(reference, where))
 
     def _job(job_id: str) -> RapidataJob:
         return _client().job.get_job_by_id(job_id)
@@ -535,9 +601,9 @@ def register_tools(
         }
 
     @mcp.tool(
-        title="Create classification task",
+        title="Create classification job definition",
         annotations=ToolAnnotations(
-            title="Create classification task",
+            title="Create classification job definition",
             # Creates a reversible draft job definition; no spend, nothing destroyed.
             # Each call creates a new definition, so repeats are not idempotent.
             readOnlyHint=False,
@@ -546,10 +612,14 @@ def register_tools(
             openWorldHint=_OPEN_WORLD,
         ),
     )
-    def create_classification_task(
+    def create_classification_job_definition(
         name: Annotated[
             str,
-            Field(description="Internal label for the task; not shown to annotators."),
+            Field(
+                description=(
+                    "Internal label for the job definition; not shown to annotators."
+                )
+            ),
         ],
         instruction: Annotated[
             str, Field(description="The question annotators answer for each item.")
@@ -564,16 +634,15 @@ def register_tools(
                 ),
             ),
         ],
-        datapoint_references: Annotated[
-            list[str] | None,
+        datapoints: Annotated[
+            list[Datapoint] | None,
             Field(
+                min_length=1,
                 description=(
-                    "One asset reference per item to label (image, video or audio), "
-                    "as returned by upload_media or list_uploads. URLs and file paths "
-                    "are rejected: run them through upload_media first. Omit only "
-                    "for a genuinely text-only question with no media at all; "
+                    "One object per item to label (image, video or audio). Omit "
+                    "only for a genuinely text-only question with no media at all; "
                     "annotators then see a generic placeholder image."
-                )
+                ),
             ),
         ] = None,
         responses_per_datapoint: Annotated[
@@ -585,31 +654,17 @@ def register_tools(
                 )
             ),
         ] = 10,
-        contexts: Annotated[
-            list[str] | None,
-            Field(
-                description=(
-                    "Optional per-datapoint text shown alongside the instruction. "
-                    "If given, must have one entry per datapoint."
-                )
-            ),
+        settings: Annotated[
+            ClassificationSettings | None,  # pyright: ignore[reportInvalidTypeForm]
+            Field(description=_SETTINGS_DESCRIPTION),
         ] = None,
-        keep_option_order: Annotated[
-            bool,
-            Field(
-                description=(
-                    "Show answer_options in the given order instead of shuffling "
-                    "them per person. Use it for scales (1 to 5, bad to good)."
-                )
-            ),
-        ] = False,
         force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
     ) -> DraftResult:
-        """Create a classification task where humans pick one answer option per item.
+        """Create a classification job definition: humans pick one answer per item.
 
         Media goes in as asset references from ``upload_media``, never as URLs or
-        paths. Leave ``datapoint_references`` out only for a text-only question:
-        never as a fallback for media you could not upload.
+        paths. Leave ``datapoints`` out only for a text-only question: never as a
+        fallback for media you could not upload.
 
         Rapidata first reviews the setup against its task design rules. When the
         review flags it, nothing is created: ``created`` is false and ``feedback``
@@ -618,33 +673,22 @@ def register_tools(
         and expects you to confirm the cost with the user, then call ``start_job``,
         which picks who answers.
         """
-        datapoints: list[str | UploadedAsset] = (
-            [
-                _uploaded(reference, f"datapoint_references[{i}]")
-                for i, reference in enumerate(datapoint_references)
-            ]
-            if datapoint_references
-            else [_PLACEHOLDER_IMAGE_URL]
+        items = (
+            _SdkDatapoints.split(datapoints)
+            if datapoints
+            else _SdkDatapoints(media=[_PLACEHOLDER_IMAGE_URL])
         )
-        if contexts is not None and len(contexts) != len(datapoints):
-            raise ValueError(
-                "contexts, when provided, must have one entry per datapoint "
-                "(same length as datapoint_references)"
-            )
-
-        from rapidata import NoShuffleSetting
 
         provider = provider_factory()
         client = provider.get_client()
-        total_responses = len(datapoints) * responses_per_datapoint
+        total_responses = len(items.media) * responses_per_datapoint
         check, feedback = _check_setup(
             provider,
             client,
             task_type="classify",
             instruction=instruction,
             answer_options=answer_options,
-            assets=[[d if isinstance(d, str) else d.name] for d in datapoints],
-            contexts=contexts,
+            datapoints=items.shape_for_review(),
         )
         if check == "flagged" and not force:
             return _not_created(name, total_responses, feedback)
@@ -653,10 +697,12 @@ def register_tools(
             name=name,
             instruction=instruction,
             answer_options=answer_options,
-            datapoints=datapoints,
+            datapoints=items.media,
             responses_per_datapoint=responses_per_datapoint,
-            contexts=contexts,
-            settings=[NoShuffleSetting()] if keep_option_order else None,
+            contexts=items.contexts,
+            media_contexts=items.media_contexts,
+            settings=settings.build_sdk_settings() if settings else None,
+            private_metadata=items.private_metadata,
         )
         return _draft_result(
             client,
@@ -668,33 +714,30 @@ def register_tools(
         )
 
     @mcp.tool(
-        title="Create comparison task",
+        title="Create comparison job definition",
         annotations=ToolAnnotations(
-            title="Create comparison task",
+            title="Create comparison job definition",
             readOnlyHint=False,
             destructiveHint=False,
             idempotentHint=False,
             openWorldHint=_OPEN_WORLD,
         ),
     )
-    def create_comparison_task(
+    def create_comparison_job_definition(
         name: Annotated[
             str,
-            Field(description="Internal label for the task; not shown to annotators."),
+            Field(
+                description=(
+                    "Internal label for the job definition; not shown to annotators."
+                )
+            ),
         ],
         instruction: Annotated[
             str, Field(description="The question annotators answer for each pair.")
         ],
-        comparison_pairs: Annotated[
-            list[list[str]],
-            Field(
-                description=(
-                    "List of [reference_a, reference_b] pairs; each pair holds "
-                    "exactly two asset references, as returned by upload_media or "
-                    "list_uploads. URLs and file paths are rejected: run them "
-                    "through upload_media first."
-                )
-            ),
+        datapoints: Annotated[
+            list[ComparisonDatapoint],
+            Field(min_length=1, description="One object per pair to compare."),
         ],
         responses_per_datapoint: Annotated[
             int | None,
@@ -706,42 +749,35 @@ def register_tools(
                 )
             ),
         ] = None,
-        contexts: Annotated[
+        a_b_names: Annotated[
             list[str] | None,
             Field(
+                min_length=2,
+                max_length=2,
                 description=(
-                    "Optional per-pair text shown alongside the instruction. If "
-                    "given, must have one entry per pair."
-                )
+                    "Two different names for the first and the second item of every "
+                    "pair, e.g. the two models compared; results show them instead "
+                    "of A and B."
+                ),
             ),
+        ] = None,
+        settings: Annotated[
+            ComparisonSettings | None,  # pyright: ignore[reportInvalidTypeForm]
+            Field(description=_SETTINGS_DESCRIPTION),
         ] = None,
         force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
     ) -> DraftResult:
-        """Create a pairwise comparison task: humans choose between two items each.
+        """Create a comparison job definition: humans choose between two items.
 
         Useful for evaluating or ranking outputs (e.g. which of two images better
         matches a prompt). Like classification, Rapidata first reviews the setup
         and creates nothing when the review flags it (``created`` false, see
         ``feedback``); otherwise it creates a DRAFT job definition and only spends
-        once you confirm the cost with the user and call ``start_job``. Each pair
-        must hold exactly two asset references from ``upload_media`` (never URLs or
-        paths), so (unlike classification) the media is required. ``start_job``
-        picks who answers.
+        once you confirm the cost with the user and call ``start_job``. Each
+        datapoint's ``media`` holds exactly two asset references from
+        ``upload_media`` (never URLs or paths). ``start_job`` picks who answers.
         """
-        if not comparison_pairs:
-            raise ValueError("comparison_pairs must not be empty")
-        for i, pair in enumerate(comparison_pairs):
-            if len(pair) != 2:
-                raise ValueError(f"comparison_pairs[{i}] must have exactly two items")
-        if contexts is not None and len(contexts) != len(comparison_pairs):
-            raise ValueError(
-                "contexts, when provided, must have one entry per pair "
-                "(same length as comparison_pairs)"
-            )
-        pairs = [
-            [_uploaded(r, f"comparison_pairs[{i}][{j}]") for j, r in enumerate(pair)]
-            for i, pair in enumerate(comparison_pairs)
-        ]
+        items = _SdkDatapoints.split(datapoints)
 
         from rapidata import AdaptiveStopping
 
@@ -752,15 +788,14 @@ def register_tools(
         )
         provider = provider_factory()
         client = provider.get_client()
-        total_responses = len(pairs) * _max_responses(stopping)
+        total_responses = len(items.media) * _max_responses(stopping)
         check, feedback = _check_setup(
             provider,
             client,
             task_type="compare",
             instruction=instruction,
             answer_options=None,
-            assets=[[asset.name for asset in pair] for pair in pairs],
-            contexts=contexts,
+            datapoints=items.shape_for_review(),
         )
         if check == "flagged" and not force:
             return _not_created(name, total_responses, feedback)
@@ -768,9 +803,13 @@ def register_tools(
         definition = client.job.create_compare_job_definition(
             name=name,
             instruction=instruction,
-            datapoints=pairs,
+            datapoints=items.media,
             responses_per_datapoint=stopping,
-            contexts=contexts,
+            contexts=items.contexts,
+            media_contexts=items.media_contexts,
+            a_b_names=a_b_names,
+            settings=settings.build_sdk_settings() if settings else None,
+            private_metadata=items.private_metadata,
         )
         return _draft_result(
             client, definition, total_responses, stopping, check, feedback
@@ -793,7 +832,8 @@ def register_tools(
             str,
             Field(
                 description=(
-                    "The draft job definition id returned by a create_*_task tool."
+                    "The draft job definition id returned by a "
+                    "create_*_job_definition tool."
                 )
             ),
         ],
@@ -820,10 +860,10 @@ def register_tools(
     ) -> StartedJob:
         """Start a draft job definition on an audience. This step spends.
 
-        Runs the job definition created by ``create_*_task``, which begins
-        collecting responses and spending. Only call this after confirming the
-        task's cost (``estimated_cost_usd``, or ``total_responses`` when it is
-        null) with the user.
+        Runs the job definition a ``create_*_job_definition`` tool made, which
+        begins collecting responses and spending. Only call this after confirming
+        its cost (``estimated_cost_usd``, or ``total_responses`` when it is null)
+        with the user.
         """
         client = _client()
         audience_id = audience_id.strip() or _GLOBAL_AUDIENCE_ID
@@ -1091,7 +1131,62 @@ def register_tools(
         job.resume()
         return {"job_id": job.id, "status": job.get_status(), "paused": False}
 
+    @mcp.tool(
+        title="Get guide",
+        annotations=ToolAnnotations(
+            title="Get guide",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+        # The markdown itself, not also a copy wrapped in structured content.
+        structured_output=False,
+    )
+    def get_guide(
+        topic: Annotated[
+            GuideTopic,
+            Field(
+                description=(
+                    "classification or comparison: everything to design that job "
+                    "definition, its settings and its results. filters: countries and "
+                    "languages. reference: stopping rules and result fields. errors, "
+                    "billing, capabilities (features enabled per organization)."
+                )
+            ),
+        ],
+    ) -> str:
+        """Read Rapidata's guide on a topic, as markdown.
+
+        The guides hold the rules that make human answers reliable (one short
+        question, short contexts, enough responses), which settings fit which case,
+        and what each result field means. Read the guide for the job type before you
+        create a job definition; once per conversation is enough.
+        """
+        return guides.read(topic, provider_factory())
+
+    _run_in_worker_threads(mcp)
     _reject_outdated_calls(mcp)
+
+
+def _run_in_worker_threads(mcp: FastMCP) -> None:
+    """Make every sync tool run in a worker thread, in the caller's context: its
+    token and its trace span."""
+    limiter = CapacityLimiter(_TOOL_THREADS)
+    for tool in mcp._tool_manager.list_tools():
+        if not tool.is_async:
+            tool.fn = _wrap_in_worker_thread(tool.fn, limiter)
+            tool.is_async = True
+
+
+def _wrap_in_worker_thread(
+    fn: Callable[..., Any], limiter: CapacityLimiter
+) -> Callable[..., Any]:
+    async def run(**arguments: Any) -> Any:
+        call = functools.partial(fn, **arguments)
+        return await to_thread.run_sync(call, limiter=limiter)
+
+    return run
 
 
 def _reject_outdated_calls(mcp: FastMCP) -> None:
@@ -1119,8 +1214,7 @@ def _check_setup(
     task_type: Literal["classify", "compare"],
     instruction: str,
     answer_options: list[str] | None,
-    assets: list[list[str]],
-    contexts: list[str] | None,
+    datapoints: list[dict[str, Any]],
 ) -> tuple[FeedbackCheck, list[TaskFeedback]]:
     if not provider.grants(TASK_FEEDBACK_SCOPE):
         logger.info(
@@ -1129,15 +1223,12 @@ def _check_setup(
         )
         return "skipped", []
 
-    picked = _spread(len(assets), _FEEDBACK_DATAPOINTS)
+    picked = _spread(len(datapoints), _FEEDBACK_DATAPOINTS)
     setup = {
         "taskType": task_type,
         "instruction": instruction,
         "answerOptions": answer_options,
-        "datapoints": [
-            {"assets": assets[i], "context": contexts[i] if contexts else None}
-            for i in picked
-        ],
+        "datapoints": [datapoints[i] for i in picked],
     }
     pending = _reviews.submit(contextvars.copy_context().run, _review, client, setup)
     try:
@@ -1174,6 +1265,73 @@ def _review(client: RapidataClient, setup: dict[str, Any]) -> Any:
             review_task_setup_endpoint_input=request,
             _request_timeout=_FEEDBACK_TIMEOUT_S,
         )
+
+
+@dataclass
+class _SdkDatapoints:
+    """Datapoint objects as the SDK's parallel lists. A list stays None when no
+    datapoint sets its field, and an entry is None where one datapoint leaves it out."""
+
+    # Typed Any: the SDK takes a None entry, though its hints say otherwise, and
+    # rejects the empty string or list that would satisfy them.
+    media: list[Any]
+    contexts: list[Any] | None = None
+    media_contexts: list[Any] | None = None
+    private_metadata: list[Any] | None = None
+
+    @classmethod
+    def split(
+        cls, datapoints: Sequence[Datapoint] | Sequence[ComparisonDatapoint]
+    ) -> _SdkDatapoints:
+        media: list[Any] = []
+        contexts: list[str | None] = []
+        media_contexts: list[list[UploadedAsset] | None] = []
+        private_metadata: list[dict[str, str] | None] = []
+        for i, datapoint in enumerate(datapoints):
+            where = f"datapoints[{i}]"
+            item = datapoint["media"]
+            if isinstance(item, str):
+                media.append(_make_asset(item, f"{where}.media"))
+            else:
+                media.append(
+                    [_make_asset(r, f"{where}.media[{j}]") for j, r in enumerate(item)]
+                )
+            contexts.append((datapoint.get("context") or "").strip() or None)
+            references = datapoint.get("media_context") or []
+            media_contexts.append(
+                [
+                    _make_asset(r, f"{where}.media_context[{j}]")
+                    for j, r in enumerate(references)
+                ]
+                or None
+            )
+            private_metadata.append(datapoint.get("metadata") or None)
+        return cls(
+            media=media,
+            contexts=contexts if any(contexts) else None,
+            media_contexts=media_contexts if any(media_contexts) else None,
+            private_metadata=private_metadata if any(private_metadata) else None,
+        )
+
+    def shape_for_review(self) -> list[dict[str, Any]]:
+        """Each datapoint as the setup review takes it: its media and its context."""
+        return [
+            {
+                "assets": [_get_name(a) for a in (m if isinstance(m, list) else [m])],
+                "context": self.contexts[i] if self.contexts else None,
+            }
+            for i, m in enumerate(self.media)
+        ]
+
+
+def _make_asset(reference: str, where: str) -> UploadedAsset:
+    from rapidata import UploadedAsset
+
+    return UploadedAsset(name=check_reference(reference, where))
+
+
+def _get_name(asset: str | UploadedAsset) -> str:
+    return asset if isinstance(asset, str) else asset.name
 
 
 def _max_responses(stopping: int | AdaptiveStopping) -> int:

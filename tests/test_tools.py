@@ -1,15 +1,24 @@
 import asyncio
+import base64
+import contextvars
+import hashlib
+import json
 import logging
+import re
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+import tomllib
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import TextContent
 
 from rapidata_mcp import tools
+from rapidata_mcp.guides import GUIDE_TOPICS
 from rapidata_mcp.tools import register_tools
 
 API = "https://api.example.test"
@@ -39,9 +48,15 @@ class FakeDefinition(SimpleNamespace):
 
 
 class FakeJobs:
+    find_delay = 0.0
+
     def __init__(self) -> None:
         self.created: list[dict[str, Any]] = []
         self.jobs: dict[str, FakeJob] = {}
+
+    def find_jobs(self, name: str = "", amount: int = 10) -> list["FakeJob"]:
+        time.sleep(self.find_delay)
+        return list(self.jobs.values())[:amount]
 
     def _create(self, **kwargs: Any) -> FakeDefinition:
         self.created.append(kwargs)
@@ -179,6 +194,7 @@ class FakeProvider:
         audiences = FakeAudiences()
         self.feedback = FakeTaskFeedback()
         self.granted = {tools.TASK_FEEDBACK_SCOPE}
+        self.api_token = "api-token"
         self.client = SimpleNamespace(
             asset=FakeAssets(),
             job=FakeJobs(),
@@ -195,7 +211,7 @@ class FakeProvider:
         return self.client
 
     def get_api_token(self) -> str:
-        return "api-token"
+        return self.api_token
 
     def grants(self, scope: str) -> bool:
         return scope in self.granted
@@ -394,18 +410,18 @@ def test_list_uploads_explains_a_refused_session(status, message):
         _call(mcp, "list_uploads", upload_session_id="ups_x")
 
 
-def test_create_classification_task_passes_uploaded_assets():
+def test_create_classification_passes_uploaded_assets():
     import rapidata
 
     mcp, provider = _server()
 
     result = _call(
         mcp,
-        "create_classification_task",
+        "create_classification_job_definition",
         name="n",
         instruction="i",
         answer_options=["yes", "no"],
-        datapoint_references=[REF_A, f" {REF_B} "],
+        datapoints=[{"media": REF_A}, {"media": f" {REF_B} "}],
         responses_per_datapoint=3,
     )
 
@@ -426,14 +442,14 @@ def test_create_classification_task_passes_uploaded_assets():
     ]
 
 
-def test_create_classification_task_without_references_is_text_only():
+def test_create_classification_without_datapoints_is_text_only():
     from rapidata_mcp import tools
 
     mcp, provider = _server()
 
     _call(
         mcp,
-        "create_classification_task",
+        "create_classification_job_definition",
         name="n",
         instruction="Is 7 prime?",
         answer_options=["yes", "no"],
@@ -445,17 +461,17 @@ def test_create_classification_task_without_references_is_text_only():
     assert review["datapoints"][0]["assets"] == [tools._PLACEHOLDER_IMAGE_URL]
 
 
-def test_create_comparison_task_passes_uploaded_assets():
+def test_create_comparison_passes_uploaded_assets():
     import rapidata
 
     mcp, provider = _server()
 
     _call(
         mcp,
-        "create_comparison_task",
+        "create_comparison_job_definition",
         name="n",
         instruction="Which is better?",
-        comparison_pairs=[[REF_A, REF_B]],
+        datapoints=[{"media": [REF_A, REF_B]}],
     )
 
     pairs = provider.client.job.created[0]["datapoints"]
@@ -475,22 +491,32 @@ def test_create_comparison_task_passes_uploaded_assets():
 def test_create_tools_reject_anything_but_a_reference(value, message):
     mcp, provider = _server()
 
-    with pytest.raises(ToolError, match=rf"datapoint_references\[1\] .*{message}"):
+    with pytest.raises(ToolError, match=rf"datapoints\[1\]\.media .*{message}"):
         _call(
             mcp,
-            "create_classification_task",
+            "create_classification_job_definition",
             name="n",
             instruction="i",
             answer_options=["yes", "no"],
-            datapoint_references=[REF_A, value],
+            datapoints=[{"media": REF_A}, {"media": value}],
         )
-    with pytest.raises(ToolError, match=rf"comparison_pairs\[0\]\[0\] .*{message}"):
+    with pytest.raises(ToolError, match=rf"datapoints\[0\]\.media\[0\] .*{message}"):
         _call(
             mcp,
-            "create_comparison_task",
+            "create_comparison_job_definition",
             name="n",
             instruction="i",
-            comparison_pairs=[[value, REF_A]],
+            datapoints=[{"media": [value, REF_A]}],
+        )
+    with pytest.raises(
+        ToolError, match=rf"datapoints\[0\]\.media_context\[0\] .*{message}"
+    ):
+        _call(
+            mcp,
+            "create_comparison_job_definition",
+            name="n",
+            instruction="i",
+            datapoints=[{"media": [REF_A, REF_B], "media_context": [value]}],
         )
     assert provider.client.job.created == []
 
@@ -498,17 +524,19 @@ def test_create_tools_reject_anything_but_a_reference(value, message):
 def test_an_argument_from_an_older_tool_list_is_rejected_not_dropped():
     mcp, provider = _server()
 
-    with pytest.raises(ToolError, match=r"takes no datapoint_urls\. .*outdated"):
+    with pytest.raises(ToolError, match=r"takes no datapoint_references\. .*outdated"):
         _call(
             mcp,
-            "create_classification_task",
+            "create_classification_job_definition",
             name="n",
             instruction="Is this a cat?",
             answer_options=["yes", "no"],
-            datapoint_urls=["https://example.test/cat.png"],
+            datapoint_references=[REF_A],
         )
-    with pytest.raises(ToolError, match=r"Unknown tool: create_task\. .*outdated"):
-        _call(mcp, "create_task", name="n")
+    with pytest.raises(
+        ToolError, match=r"Unknown tool: create_classification_task\. .*outdated"
+    ):
+        _call(mcp, "create_classification_task", name="n")
     assert provider.client.job.created == []
 
 
@@ -518,21 +546,24 @@ def test_a_url_where_a_reference_belongs_mentions_an_outdated_tool_list():
     with pytest.raises(ToolError, match=r"no upload_media tool.*outdated tool list"):
         _call(
             mcp,
-            "create_comparison_task",
+            "create_comparison_job_definition",
             name="n",
             instruction="i",
-            comparison_pairs=[["https://example.test/a.png", REF_A]],
+            datapoints=[{"media": ["https://example.test/a.png", REF_A]}],
         )
 
 
-def _create_comparison(mcp: FastMCP) -> dict[str, Any]:
+def _create_comparison(mcp: FastMCP, **arguments: Any) -> dict[str, Any]:
     return _call(
         mcp,
-        "create_comparison_task",
-        name="voice-overs",
-        instruction="Which voice-over sounds more natural?",
-        comparison_pairs=[[REF_A, REF_B]],
-        responses_per_datapoint=20,
+        "create_comparison_job_definition",
+        **{
+            "name": "voice-overs",
+            "instruction": "Which voice-over sounds more natural?",
+            "datapoints": [{"media": [REF_A, REF_B]}],
+            "responses_per_datapoint": 20,
+            **arguments,
+        },
     )
 
 
@@ -547,12 +578,12 @@ UNCLEAR = {
 def _create_classification(mcp: FastMCP, **arguments: Any) -> dict[str, Any]:
     return _call(
         mcp,
-        "create_classification_task",
+        "create_classification_job_definition",
         **{
             "name": "n",
             "instruction": "Is it good?",
             "answer_options": ["yes", "no"],
-            "datapoint_references": [REF_A],
+            "datapoints": [{"media": REF_A}],
             **arguments,
         },
     )
@@ -581,10 +612,10 @@ def test_force_creates_a_flagged_setup_and_keeps_the_feedback():
 
     result = _call(
         mcp,
-        "create_comparison_task",
+        "create_comparison_job_definition",
         name="n",
         instruction="Which one is right?",
-        comparison_pairs=[[REF_A, REF_B]],
+        datapoints=[{"media": [REF_A, REF_B]}],
         force=True,
     )
 
@@ -619,11 +650,13 @@ def test_the_review_sees_each_pair_with_its_context():
 
     _call(
         mcp,
-        "create_comparison_task",
+        "create_comparison_job_definition",
         name="n",
         instruction="Which image matches the prompt better?",
-        comparison_pairs=[[REF_A, REF_B], [REF_B, REF_A]],
-        contexts=["a cat", "a dog"],
+        datapoints=[
+            {"media": [REF_A, REF_B], "context": "a cat"},
+            {"media": [REF_B, REF_A], "context": "a dog"},
+        ],
     )
 
     [review] = provider.feedback.requests
@@ -642,9 +675,7 @@ def test_a_large_set_is_reviewed_on_ten_spread_datapoints():
     ]
 
     result = _create_classification(
-        mcp,
-        datapoint_references=[REF_A] * 25,
-        contexts=[f"c{i}" for i in range(25)],
+        mcp, datapoints=[{"media": REF_A, "context": f"c{i}"} for i in range(25)]
     )
 
     [review] = provider.feedback.requests
@@ -699,7 +730,10 @@ def test_the_draft_schema_only_adds_optional_fields():
     mcp, _ = _server()
     listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
 
-    for name in ("create_classification_task", "create_comparison_task"):
+    for name in (
+        "create_classification_job_definition",
+        "create_comparison_job_definition",
+    ):
         schema = listed[name].outputSchema
         assert schema is not None
         assert sorted(schema["required"]) == sorted(
@@ -754,10 +788,10 @@ def test_a_comparison_collects_until_each_pair_is_clear_by_default():
 
     result = _call(
         mcp,
-        "create_comparison_task",
+        "create_comparison_job_definition",
         name="n",
         instruction="Which image looks more realistic?",
-        comparison_pairs=[[REF_A, REF_B], [REF_B, REF_A]],
+        datapoints=[{"media": [REF_A, REF_B]}, {"media": [REF_B, REF_A]}],
     )
 
     assert provider.client.job.created[0]["responses_per_datapoint"] == (
@@ -904,29 +938,265 @@ def test_a_paused_job_returns_preliminary_results():
     assert result["results"] == [{"a": 1}]
 
 
-def test_keep_option_order_turns_shuffling_off():
-    from rapidata import NoShuffleSetting
+def test_each_datapoint_carries_its_own_fields_to_the_sdk():
+    import rapidata
 
     mcp, provider = _server()
 
-    _call(
+    _create_classification(
         mcp,
-        "create_classification_task",
-        name="n",
-        instruction="How sharp is this image?",
-        answer_options=["1", "2", "3", "4", "5"],
-        datapoint_references=[REF_A],
-        keep_option_order=True,
-    )
-    _call(
-        mcp,
-        "create_classification_task",
-        name="n",
-        instruction="Is this a cat?",
-        answer_options=["yes", "no"],
-        datapoint_references=[REF_A],
+        datapoints=[
+            {
+                "media": REF_A,
+                "context": "a cat",
+                "media_context": [REF_B],
+                "metadata": {"row": "17"},
+            },
+            {"media": REF_B},
+        ],
     )
 
-    first, second = provider.client.job.created
-    assert [type(s) for s in first["settings"]] == [NoShuffleSetting]
-    assert second["settings"] is None
+    created = provider.client.job.created[0]
+    assert created["contexts"] == ["a cat", None]
+    assert created["media_contexts"] == [[rapidata.UploadedAsset(REF_B)], None]
+    assert created["private_metadata"] == [{"row": "17"}, None]
+
+
+def test_a_field_no_datapoint_sets_stays_out_of_the_sdk_call():
+    mcp, provider = _server()
+
+    _create_classification(mcp, datapoints=[{"media": REF_A, "context": " "}])
+
+    created = provider.client.job.created[0]
+    assert created["contexts"] is None
+    assert created["media_contexts"] is None
+    assert created["private_metadata"] is None
+
+
+def test_a_comparison_names_its_two_sides():
+    mcp, provider = _server()
+
+    _create_comparison(mcp, a_b_names=["flux", "imagen"])
+
+    assert provider.client.job.created[0]["a_b_names"] == ["flux", "imagen"]
+
+
+@pytest.mark.parametrize("media", [[REF_A], [REF_A, REF_B, REF_A], REF_A])
+def test_a_comparison_datapoint_holds_exactly_two_references(media):
+    mcp, provider = _server()
+
+    with pytest.raises(ToolError, match=r"datapoints\.0\.media"):
+        _create_comparison(mcp, datapoints=[{"media": media}])
+    assert provider.client.job.created == []
+
+
+def test_a_slow_tool_call_leaves_the_event_loop_free():
+    mcp, provider = _server()
+    provider.client.job.find_delay = 0.5
+
+    async def ticks_during_the_call() -> int:
+        ticks = 0
+
+        async def tick() -> None:
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        ticker = asyncio.create_task(tick())
+        await mcp.call_tool("list_jobs", {})
+        ticker.cancel()
+        return ticks
+
+    assert asyncio.run(ticks_during_the_call()) >= 20
+
+
+_CALLER: contextvars.ContextVar[str] = contextvars.ContextVar("caller")
+
+
+def test_a_tool_runs_in_another_thread_with_its_callers_context():
+    provider = FakeProvider()
+    seen: list[tuple[str, int]] = []
+
+    def provider_factory() -> FakeProvider:
+        seen.append((_CALLER.get(), threading.get_ident()))
+        return provider
+
+    mcp = FastMCP("test")
+    register_tools(
+        mcp,
+        provider_factory,  # type: ignore[arg-type]
+        api_url=API,
+        http=httpx.Client(transport=httpx.MockTransport(Api({}))),
+    )
+
+    async def call_as_a_customer() -> int:
+        _CALLER.set("customer-1")
+        await mcp.call_tool("list_jobs", {})
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(call_as_a_customer())
+
+    [(caller, tool_thread)] = seen
+    assert caller == "customer-1"
+    assert tool_thread != loop_thread
+
+
+def _names_table() -> dict[str, Any]:
+    from importlib import resources
+
+    names = resources.files("rapidata") / "_skill_src" / "names.toml"
+    return tomllib.loads(names.read_text("utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("tool", "task"),
+    [
+        ("create_classification_job_definition", "classification"),
+        ("create_comparison_job_definition", "comparison"),
+    ],
+)
+def test_each_create_tool_takes_the_settings_the_name_table_gives_its_job_type(
+    tool, task
+):
+    mcp, _ = _server()
+    listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    schema = listed[tool].inputSchema
+    reference = schema["properties"]["settings"]["anyOf"][0]["$ref"]
+    model = schema["$defs"][reference.rsplit("/", 1)[-1]]
+
+    expected = {
+        name
+        for name, row in _names_table()["setting"].items()
+        if row.get("mcp") is not False and task in row["tasks"]
+    }
+    assert set(model["properties"]) == expected
+    assert model.get("additionalProperties") is False
+
+
+def test_settings_become_the_sdk_settings_the_name_table_names():
+    mcp, provider = _server()
+
+    _create_classification(
+        mcp, settings={"no_shuffle": True, "play_video_percentage": 50}
+    )
+    _create_classification(mcp, settings={"no_shuffle": False})
+    _create_classification(mcp)
+
+    with_settings, unset, without = provider.client.job.created
+    assert [type(s).__name__ for s in with_settings["settings"]] == [
+        "NoShuffleSetting",
+        "PlayPercentageVideoSetting",
+    ]
+    assert with_settings["settings"][1].value == 50
+    assert unset["settings"] is None
+    assert without["settings"] is None
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"reference_overlay": True}, {"play_video_percentage": 99}, {"custom": True}],
+)
+def test_a_setting_the_job_type_does_not_take_is_refused(settings):
+    mcp, provider = _server()
+
+    with pytest.raises(ToolError, match="settings"):
+        _create_classification(mcp, settings=settings)
+    assert provider.client.job.created == []
+
+
+def test_a_comparison_takes_its_own_settings():
+    mcp, provider = _server()
+
+    _create_comparison(mcp, settings={"allow_neither_both": True})
+
+    [created] = provider.client.job.created
+    names = [type(s).__name__ for s in created["settings"]]
+    assert names == ["AllowNeitherBothSetting"]
+
+
+def _guide(mcp: FastMCP, topic: str) -> str:
+    [content] = asyncio.run(mcp.call_tool("get_guide", {"topic": topic}))
+    assert isinstance(content, TextContent)
+    return content.text
+
+
+def _built_guide(topic: str) -> str:
+    from importlib import resources
+
+    return (resources.files("rapidata") / "_skill_mcp" / f"{topic}.md").read_text(
+        "utf-8"
+    )
+
+
+def test_a_guide_is_the_sdks_mcp_guide_and_ends_with_its_code():
+    mcp, _ = _server()
+
+    text = _guide(mcp, "comparison")
+
+    built = _built_guide("comparison")
+    code = hashlib.sha256(built.encode("utf-8")).hexdigest()[:8]
+    assert text.startswith(built.strip())
+    assert text.endswith(
+        f"Guide code: {code}. A tool that asks for guide_code takes it."
+    )
+
+
+_TOOL_NAME = re.compile(
+    r"\b(?:create|get|list|start|pause|resume|upload|delete|update|add|revise|query"
+    r"|import|manage)_[a-z_]+\b"
+)
+
+
+@pytest.mark.parametrize("topic", GUIDE_TOPICS)
+def test_a_served_guide_names_only_tools_and_settings_this_server_has(topic):
+    mcp, _ = _server()
+    listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    settings_of = {
+        "classification": set(tools.ClassificationSettings.model_fields),
+        "comparison": set(tools.ComparisonSettings.model_fields),
+    }
+    any_settings = set().union(*settings_of.values())
+
+    text = _guide(mcp, topic)
+
+    assert set(_TOOL_NAME.findall(text)) <= set(listed)
+    named_settings = set(re.findall(r"settings\.([a-z_]+)", text))
+    assert named_settings <= settings_of.get(topic, any_settings)
+    assert set(re.findall(r"filters\.([a-z_]+)", text)) <= {"countries", "languages"}
+
+
+@pytest.mark.parametrize(
+    "topic", ["ranking", "annotation", "settings", "audiences", "benchmarks", "flows"]
+)
+def test_a_guide_for_tools_this_server_lacks_is_not_served(topic):
+    mcp, _ = _server()
+
+    with pytest.raises(ToolError, match="topic"):
+        _guide(mcp, topic)
+
+
+def _token(claims: dict[str, Any]) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
+    return f"header.{payload.rstrip('=')}.signature"
+
+
+def test_the_capabilities_guide_shows_what_the_callers_organization_has():
+    route = "GET /organizations/org_1/capabilities"
+    granted = {"capabilities": ["UploadLongMedia"]}
+    api = Api({route: httpx.Response(200, json=granted)})
+    mcp, provider = _server(api)
+    provider.api_token = _token({"org": "org_1"})
+
+    text = _guide(mcp, "capabilities")
+
+    assert api.requests[0].headers["authorization"] == f"Bearer {provider.api_token}"
+    assert text.count("Status: enabled for your organization") == 1
+    assert "Status: not enabled for your organization" in text
+
+
+def test_a_capabilities_lookup_that_fails_says_so():
+    mcp, provider = _server()
+    provider.api_token = _token({"sub": "customer-1"})
+
+    assert "Status: unknown, the lookup failed." in _guide(mcp, "capabilities")
