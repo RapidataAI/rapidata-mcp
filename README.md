@@ -18,7 +18,7 @@ Tasks run as **jobs** on Rapidata: a create tool produces a **job definition** (
 |---|---|
 | `upload_media` | Turn media into **asset references**: imports public URLs or ChatGPT attachments, or opens an upload link for local files. **No spend.** |
 | `list_uploads` | The references of the files uploaded to an upload link. |
-| `create_classification_job_definition` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `keep_option_order` stops shuffling the options (for scales). |
+| `create_classification_job_definition` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. |
 | `create_comparison_job_definition` | Pairwise comparison (choose between two). Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `a_b_names` names the two sides in the results. |
 | `start_job` | Run a draft job definition — **the single step that spends.** `audience_id` (default `global`, or a curated or dashboard-built audience) and optional `filters` (countries, languages). |
 | `get_job_status` | Status and percent done. |
@@ -26,6 +26,7 @@ Tasks run as **jobs** on Rapidata: a create tool produces a **job definition** (
 | `list_jobs` | Your most recent jobs. |
 | `pause_job` / `resume_job` | Stop collecting (and spending), and continue. |
 | `get_account_balance` | Credit left, spend this period, spending cap, amount owed. |
+| `get_guide` | Rapidata's guide on a topic, as markdown: how to design a classification or comparison, which settings fit which case, filters, result fields, errors, billing, capabilities. Read-only. |
 
 Both create tools take the **question** (`instruction`), **`responses_per_datapoint`**, classification also the **`answer_options`**, and the items as **`datapoints`**: one object per datapoint, so a missing entry can never shift the others' fields onto the wrong item.
 
@@ -37,6 +38,8 @@ Both create tools take the **question** (`instruction`), **`responses_per_datapo
 | `metadata` | Optional string keys and values, never shown to annotators; they come back with the datapoint's results. | Same. |
 
 Classification's `datapoints` is **optional**, for a genuinely text-only question: omit it and the crowd answers the instruction on its own against a generic placeholder image.
+
+Both create tools take an optional **`settings`** object, e.g. `{"no_shuffle": true}` for a scale or `{"play_video_percentage": 50}`. Its fields are built from the name table the pinned `rapidata` SDK ships (`rapidata/_skill_src/names.toml`): each setting the table gives a job type, except those marked `mcp = false`, with the table's description and bounds. Any other key is refused.
 
 How many responses a task collects follows the SDK's stopping rules:
 
@@ -94,6 +97,12 @@ Two invariants hold across the tool layer:
   snapshot if the job is paused, and a pollable `result_status` (`not_started`, `collecting`,
   `manual_review`, …) while it is still processing. Per-annotator detail is dropped unless
   `include_details=true`, and the datapoint list is capped (`max_datapoints`).
+
+### Guides
+
+`get_guide(topic)` returns the MCP guide the pinned `rapidata` SDK builds (`rapidata/_skill_mcp/<topic>.md`), because a tool description is the only text every client shows its model: Claude.ai, Claude Desktop chat and Codex apps drop server instructions. The SDK builds its own guides and these from one source, so the rules match while the MCP guides name tools and `settings.*` instead of Python. A topic is served only once this server has the tools it describes (today: classification, comparison, filters, reference, errors, billing, capabilities); a test checks that every tool and setting a served guide names exists here. The `capabilities` guide is rendered for the caller's organization (`GET /organizations/{org}/capabilities` with the exchanged token).
+
+Each guide ends with `Guide code: <first 8 hex of the SHA-256 of the built guide>`, for tools gated on that guide; none is gated yet. The code is never written in a tool description, an example or an error message.
 
 ## Beyond these tools: the full SDK
 
@@ -325,6 +334,8 @@ client ──Bearer JWT──▶ /mcp ──▶ RequireAuth ─▶ FastMCP tools
 - `tools.py` — the tools; transport- and auth-agnostic, resolved through a `ClientProvider`. Every
   tool runs in a worker thread with the caller's context, so a slow call never holds the event loop
   that answers `/health`.
+- `guides.py` — the SDK's MCP guides that `get_guide` serves, and their codes.
+- `settings.py` — the create tools' `settings` objects, built from the SDK's name table.
 - `uploads.py` — asset-reference checks and the API's upload-session endpoints.
 - `auth.py` — the client-resolution seam (`ExchangedTokenProvider` for hosted, `EnvClientProvider`
   for local dev).

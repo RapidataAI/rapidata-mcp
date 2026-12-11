@@ -3,7 +3,8 @@
 Exposes the tools that let an MCP-capable agent run human labeling jobs on
 Rapidata: upload media as asset references, create a classification or comparison
 job definition from them (a draft, no spend), start it on an audience (the single
-money-spending step), follow, pause and resume it, and fetch shaped results.
+money-spending step), follow, pause and resume it, fetch shaped results, and read
+Rapidata's guides.
 
 The create step never spends: it produces a *draft job definition* and asks the
 caller to confirm with the user before ``start_job`` runs it on an audience.
@@ -38,7 +39,9 @@ from pydantic import BeforeValidator, Field
 from typing_extensions import NotRequired, TypedDict
 
 from rapidata_mcp.auth import ClientProvider
+from rapidata_mcp.guides import Guides, GuideTopic
 from rapidata_mcp.results import summarize_results
+from rapidata_mcp.settings import SettingsTable
 from rapidata_mcp.uploads import UploadSessions, check_reference, is_http_url
 
 if TYPE_CHECKING:
@@ -139,6 +142,14 @@ _METADATA_DESCRIPTION = (
     "Your own keys and values, never shown to annotators. They come back with this "
     "datapoint in the results, to join them with your data."
 )
+
+_SETTINGS_DESCRIPTION = (
+    "Display and behavior settings, each true or a number. Leave it out unless a case "
+    "in get_guide for this job type fits."
+)
+_SETTINGS = SettingsTable.load()
+ClassificationSettings = _SETTINGS.build_model("classification")
+ComparisonSettings = _SETTINGS.build_model("comparison")
 
 
 # ChatGPT's file object; its app review rejects a schema that drops one of the four
@@ -335,9 +346,10 @@ def register_tools(
             clients work without the tools knowing about the auth model.
         api_url: Base URL of the Rapidata API the upload sessions live on.
         public_url: This server's public origin, which serves the upload page.
-        http: HTTP client for the upload-session calls.
+        http: HTTP client for the upload-session and capabilities calls.
     """
     sessions = UploadSessions(api_url, http)
+    guides = Guides(api_url, http)
     public_url = public_url.rstrip("/")
 
     def _client():
@@ -642,15 +654,10 @@ def register_tools(
                 )
             ),
         ] = 10,
-        keep_option_order: Annotated[
-            bool,
-            Field(
-                description=(
-                    "Show answer_options in the given order instead of shuffling "
-                    "them per person. Use it for scales (1 to 5, bad to good)."
-                )
-            ),
-        ] = False,
+        settings: Annotated[
+            ClassificationSettings | None,  # pyright: ignore[reportInvalidTypeForm]
+            Field(description=_SETTINGS_DESCRIPTION),
+        ] = None,
         force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
     ) -> DraftResult:
         """Create a classification job definition: humans pick one answer per item.
@@ -671,8 +678,6 @@ def register_tools(
             if datapoints
             else _SdkDatapoints(media=[_PLACEHOLDER_IMAGE_URL])
         )
-
-        from rapidata import NoShuffleSetting
 
         provider = provider_factory()
         client = provider.get_client()
@@ -696,7 +701,7 @@ def register_tools(
             responses_per_datapoint=responses_per_datapoint,
             contexts=items.contexts,
             media_contexts=items.media_contexts,
-            settings=[NoShuffleSetting()] if keep_option_order else None,
+            settings=settings.build_sdk_settings() if settings else None,
             private_metadata=items.private_metadata,
         )
         return _draft_result(
@@ -756,6 +761,10 @@ def register_tools(
                 ),
             ),
         ] = None,
+        settings: Annotated[
+            ComparisonSettings | None,  # pyright: ignore[reportInvalidTypeForm]
+            Field(description=_SETTINGS_DESCRIPTION),
+        ] = None,
         force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
     ) -> DraftResult:
         """Create a comparison job definition: humans choose between two items.
@@ -799,6 +808,7 @@ def register_tools(
             contexts=items.contexts,
             media_contexts=items.media_contexts,
             a_b_names=a_b_names,
+            settings=settings.build_sdk_settings() if settings else None,
             private_metadata=items.private_metadata,
         )
         return _draft_result(
@@ -1120,6 +1130,40 @@ def register_tools(
             )
         job.resume()
         return {"job_id": job.id, "status": job.get_status(), "paused": False}
+
+    @mcp.tool(
+        title="Get guide",
+        annotations=ToolAnnotations(
+            title="Get guide",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+        # The markdown itself, not also a copy wrapped in structured content.
+        structured_output=False,
+    )
+    def get_guide(
+        topic: Annotated[
+            GuideTopic,
+            Field(
+                description=(
+                    "classification or comparison: everything to design that job "
+                    "definition, its settings and its results. filters: countries and "
+                    "languages. reference: stopping rules and result fields. errors, "
+                    "billing, capabilities (features enabled per organization)."
+                )
+            ),
+        ],
+    ) -> str:
+        """Read Rapidata's guide on a topic, as markdown.
+
+        The guides hold the rules that make human answers reliable (one short
+        question, short contexts, enough responses), which settings fit which case,
+        and what each result field means. Read the guide for the job type before you
+        create a job definition; once per conversation is enough.
+        """
+        return guides.read(topic, provider_factory())
 
     _run_in_worker_threads(mcp)
     _reject_outdated_calls(mcp)

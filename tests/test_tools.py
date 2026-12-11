@@ -1,6 +1,10 @@
 import asyncio
+import base64
 import contextvars
+import hashlib
+import json
 import logging
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -8,10 +12,13 @@ from typing import Any
 
 import httpx
 import pytest
+import tomllib
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import TextContent
 
 from rapidata_mcp import tools
+from rapidata_mcp.guides import GUIDE_TOPICS
 from rapidata_mcp.tools import register_tools
 
 API = "https://api.example.test"
@@ -187,6 +194,7 @@ class FakeProvider:
         audiences = FakeAudiences()
         self.feedback = FakeTaskFeedback()
         self.granted = {tools.TASK_FEEDBACK_SCOPE}
+        self.api_token = "api-token"
         self.client = SimpleNamespace(
             asset=FakeAssets(),
             job=FakeJobs(),
@@ -203,7 +211,7 @@ class FakeProvider:
         return self.client
 
     def get_api_token(self) -> str:
-        return "api-token"
+        return self.api_token
 
     def grants(self, scope: str) -> bool:
         return scope in self.granted
@@ -930,34 +938,6 @@ def test_a_paused_job_returns_preliminary_results():
     assert result["results"] == [{"a": 1}]
 
 
-def test_keep_option_order_turns_shuffling_off():
-    from rapidata import NoShuffleSetting
-
-    mcp, provider = _server()
-
-    _call(
-        mcp,
-        "create_classification_job_definition",
-        name="n",
-        instruction="How sharp is this image?",
-        answer_options=["1", "2", "3", "4", "5"],
-        datapoints=[{"media": REF_A}],
-        keep_option_order=True,
-    )
-    _call(
-        mcp,
-        "create_classification_job_definition",
-        name="n",
-        instruction="Is this a cat?",
-        answer_options=["yes", "no"],
-        datapoints=[{"media": REF_A}],
-    )
-
-    first, second = provider.client.job.created
-    assert [type(s) for s in first["settings"]] == [NoShuffleSetting]
-    assert second["settings"] is None
-
-
 def test_each_datapoint_carries_its_own_fields_to_the_sdk():
     import rapidata
 
@@ -1060,3 +1040,163 @@ def test_a_tool_runs_in_another_thread_with_its_callers_context():
     [(caller, tool_thread)] = seen
     assert caller == "customer-1"
     assert tool_thread != loop_thread
+
+
+def _names_table() -> dict[str, Any]:
+    from importlib import resources
+
+    names = resources.files("rapidata") / "_skill_src" / "names.toml"
+    return tomllib.loads(names.read_text("utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("tool", "task"),
+    [
+        ("create_classification_job_definition", "classification"),
+        ("create_comparison_job_definition", "comparison"),
+    ],
+)
+def test_each_create_tool_takes_the_settings_the_name_table_gives_its_job_type(
+    tool, task
+):
+    mcp, _ = _server()
+    listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    schema = listed[tool].inputSchema
+    reference = schema["properties"]["settings"]["anyOf"][0]["$ref"]
+    model = schema["$defs"][reference.rsplit("/", 1)[-1]]
+
+    expected = {
+        name
+        for name, row in _names_table()["setting"].items()
+        if row.get("mcp") is not False and task in row["tasks"]
+    }
+    assert set(model["properties"]) == expected
+    assert model.get("additionalProperties") is False
+
+
+def test_settings_become_the_sdk_settings_the_name_table_names():
+    mcp, provider = _server()
+
+    _create_classification(
+        mcp, settings={"no_shuffle": True, "play_video_percentage": 50}
+    )
+    _create_classification(mcp, settings={"no_shuffle": False})
+    _create_classification(mcp)
+
+    with_settings, unset, without = provider.client.job.created
+    assert [type(s).__name__ for s in with_settings["settings"]] == [
+        "NoShuffleSetting",
+        "PlayPercentageVideoSetting",
+    ]
+    assert with_settings["settings"][1].value == 50
+    assert unset["settings"] is None
+    assert without["settings"] is None
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"reference_overlay": True}, {"play_video_percentage": 99}, {"custom": True}],
+)
+def test_a_setting_the_job_type_does_not_take_is_refused(settings):
+    mcp, provider = _server()
+
+    with pytest.raises(ToolError, match="settings"):
+        _create_classification(mcp, settings=settings)
+    assert provider.client.job.created == []
+
+
+def test_a_comparison_takes_its_own_settings():
+    mcp, provider = _server()
+
+    _create_comparison(mcp, settings={"allow_neither_both": True})
+
+    [created] = provider.client.job.created
+    names = [type(s).__name__ for s in created["settings"]]
+    assert names == ["AllowNeitherBothSetting"]
+
+
+def _guide(mcp: FastMCP, topic: str) -> str:
+    [content] = asyncio.run(mcp.call_tool("get_guide", {"topic": topic}))
+    assert isinstance(content, TextContent)
+    return content.text
+
+
+def _built_guide(topic: str) -> str:
+    from importlib import resources
+
+    return (resources.files("rapidata") / "_skill_mcp" / f"{topic}.md").read_text(
+        "utf-8"
+    )
+
+
+def test_a_guide_is_the_sdks_mcp_guide_and_ends_with_its_code():
+    mcp, _ = _server()
+
+    text = _guide(mcp, "comparison")
+
+    built = _built_guide("comparison")
+    code = hashlib.sha256(built.encode("utf-8")).hexdigest()[:8]
+    assert text.startswith(built.strip())
+    assert text.endswith(
+        f"Guide code: {code}. A tool that asks for guide_code takes it."
+    )
+
+
+_TOOL_NAME = re.compile(
+    r"\b(?:create|get|list|start|pause|resume|upload|delete|update|add|revise|query"
+    r"|import|manage)_[a-z_]+\b"
+)
+
+
+@pytest.mark.parametrize("topic", GUIDE_TOPICS)
+def test_a_served_guide_names_only_tools_and_settings_this_server_has(topic):
+    mcp, _ = _server()
+    listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    settings_of = {
+        "classification": set(tools.ClassificationSettings.model_fields),
+        "comparison": set(tools.ComparisonSettings.model_fields),
+    }
+    any_settings = set().union(*settings_of.values())
+
+    text = _guide(mcp, topic)
+
+    assert set(_TOOL_NAME.findall(text)) <= set(listed)
+    named_settings = set(re.findall(r"settings\.([a-z_]+)", text))
+    assert named_settings <= settings_of.get(topic, any_settings)
+    assert set(re.findall(r"filters\.([a-z_]+)", text)) <= {"countries", "languages"}
+
+
+@pytest.mark.parametrize(
+    "topic", ["ranking", "annotation", "settings", "audiences", "benchmarks", "flows"]
+)
+def test_a_guide_for_tools_this_server_lacks_is_not_served(topic):
+    mcp, _ = _server()
+
+    with pytest.raises(ToolError, match="topic"):
+        _guide(mcp, topic)
+
+
+def _token(claims: dict[str, Any]) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
+    return f"header.{payload.rstrip('=')}.signature"
+
+
+def test_the_capabilities_guide_shows_what_the_callers_organization_has():
+    route = "GET /organizations/org_1/capabilities"
+    granted = {"capabilities": ["UploadLongMedia"]}
+    api = Api({route: httpx.Response(200, json=granted)})
+    mcp, provider = _server(api)
+    provider.api_token = _token({"org": "org_1"})
+
+    text = _guide(mcp, "capabilities")
+
+    assert api.requests[0].headers["authorization"] == f"Bearer {provider.api_token}"
+    assert text.count("Status: enabled for your organization") == 1
+    assert "Status: not enabled for your organization" in text
+
+
+def test_a_capabilities_lookup_that_fails_says_so():
+    mcp, provider = _server()
+    provider.api_token = _token({"sub": "customer-1"})
+
+    assert "Status: unknown, the lookup failed." in _guide(mcp, "capabilities")
