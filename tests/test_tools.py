@@ -1,8 +1,5 @@
 import asyncio
-import base64
 import contextvars
-import hashlib
-import json
 import logging
 import threading
 import time
@@ -13,10 +10,8 @@ import httpx
 import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import TextContent
 
 from rapidata_mcp import tools
-from rapidata_mcp.guides import GUIDE_TOPICS
 from rapidata_mcp.tools import register_tools
 
 API = "https://api.example.test"
@@ -192,7 +187,6 @@ class FakeProvider:
         audiences = FakeAudiences()
         self.feedback = FakeTaskFeedback()
         self.granted = {tools.TASK_FEEDBACK_SCOPE}
-        self.api_token = "api-token"
         self.client = SimpleNamespace(
             asset=FakeAssets(),
             job=FakeJobs(),
@@ -209,7 +203,7 @@ class FakeProvider:
         return self.client
 
     def get_api_token(self) -> str:
-        return self.api_token
+        return "api-token"
 
     def grants(self, scope: str) -> bool:
         return scope in self.granted
@@ -1066,66 +1060,3 @@ def test_a_tool_runs_in_another_thread_with_its_callers_context():
     [(caller, tool_thread)] = seen
     assert caller == "customer-1"
     assert tool_thread != loop_thread
-
-
-def _guide(mcp: FastMCP, topic: str) -> str:
-    [content] = asyncio.run(mcp.call_tool("get_guide", {"topic": topic}))
-    assert isinstance(content, TextContent)
-    return content.text
-
-
-def test_a_guide_is_the_sdks_text_and_ends_with_its_code():
-    from rapidata.__main__ import bundled_skill
-
-    mcp, _ = _server()
-
-    text = _guide(mcp, "comparison")
-
-    bundled = bundled_skill("comparison")
-    code = hashlib.sha256(bundled.encode("utf-8")).hexdigest()[:8]
-    assert text.startswith("This guide is written for the Rapidata Python SDK.")
-    assert bundled.strip() in text
-    assert text.endswith(
-        f"Guide code: {code}. A tool that asks for guide_code takes it."
-    )
-
-
-@pytest.mark.parametrize("topic", GUIDE_TOPICS)
-def test_every_topic_is_a_guide_the_sdk_bundles(topic):
-    mcp, _ = _server()
-
-    assert "Guide code: " in _guide(mcp, topic)
-
-
-@pytest.mark.parametrize("topic", ["flows", "signals", "examples"])
-def test_the_guides_skip_what_the_mcp_has_no_tools_for(topic):
-    mcp, _ = _server()
-
-    with pytest.raises(ToolError, match="topic"):
-        _guide(mcp, topic)
-
-
-def _token(claims: dict[str, Any]) -> str:
-    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
-    return f"header.{payload.rstrip('=')}.signature"
-
-
-def test_the_capabilities_guide_shows_what_the_callers_organization_has():
-    route = "GET /organizations/org_1/capabilities"
-    granted = {"capabilities": ["PreheatBoost"]}
-    api = Api({route: httpx.Response(200, json=granted)})
-    mcp, provider = _server(api)
-    provider.api_token = _token({"org": "org_1"})
-
-    text = _guide(mcp, "capabilities")
-
-    assert api.requests[0].headers["authorization"] == f"Bearer {provider.api_token}"
-    assert text.count("Status: enabled for your organization") == 1
-    assert "Status: not enabled for your organization" in text
-
-
-def test_a_capabilities_lookup_that_fails_says_so():
-    mcp, provider = _server()
-    provider.api_token = _token({"sub": "customer-1"})
-
-    assert "Status: unknown, the lookup failed." in _guide(mcp, "capabilities")

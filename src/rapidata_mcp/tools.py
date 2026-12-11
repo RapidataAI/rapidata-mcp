@@ -3,8 +3,7 @@
 Exposes the tools that let an MCP-capable agent run human labeling jobs on
 Rapidata: upload media as asset references, create a classification or comparison
 job definition from them (a draft, no spend), start it on an audience (the single
-money-spending step), follow, pause and resume it, fetch shaped results, and read
-Rapidata's guides.
+money-spending step), follow, pause and resume it, and fetch shaped results.
 
 The create step never spends: it produces a *draft job definition* and asks the
 caller to confirm with the user before ``start_job`` runs it on an audience.
@@ -39,7 +38,6 @@ from pydantic import BeforeValidator, Field
 from typing_extensions import NotRequired, TypedDict
 
 from rapidata_mcp.auth import ClientProvider
-from rapidata_mcp.guides import Guides, GuideTopic
 from rapidata_mcp.results import summarize_results
 from rapidata_mcp.uploads import UploadSessions, check_reference, is_http_url
 
@@ -337,10 +335,9 @@ def register_tools(
             clients work without the tools knowing about the auth model.
         api_url: Base URL of the Rapidata API the upload sessions live on.
         public_url: This server's public origin, which serves the upload page.
-        http: HTTP client for the upload-session and capabilities calls.
+        http: HTTP client for the upload-session calls.
     """
     sessions = UploadSessions(api_url, http)
-    guides = Guides(api_url, http)
     public_url = public_url.rstrip("/")
 
     def _client():
@@ -1123,44 +1120,6 @@ def register_tools(
             )
         job.resume()
         return {"job_id": job.id, "status": job.get_status(), "paused": False}
-
-    @mcp.tool(
-        title="Get guide",
-        annotations=ToolAnnotations(
-            title="Get guide",
-            readOnlyHint=True,
-            destructiveHint=False,
-            idempotentHint=True,
-            openWorldHint=False,
-        ),
-        # The markdown itself, not also a copy wrapped in structured content.
-        structured_output=False,
-    )
-    def get_guide(
-        topic: Annotated[
-            GuideTopic,
-            Field(
-                description=(
-                    "main: the task design rules every job definition follows, and "
-                    "which guide covers what. classification, comparison, ranking, "
-                    "annotation (locate, draw, select words, free text): one job "
-                    "type each. audiences, filters, settings, reference (shared "
-                    "parameters and result fields), errors, billing, capabilities "
-                    "(features enabled per organization), benchmarks, "
-                    "benchmark-participants, benchmark-results."
-                )
-            ),
-        ],
-    ) -> str:
-        """Read Rapidata's guide on a topic, as markdown.
-
-        The guides hold the rules that make human answers reliable (one short
-        question, short contexts, enough responses), and what each setting,
-        filter and result field means. Read ``main`` and the guide for the job
-        type before you design a job definition. Reading a guide once per
-        conversation is enough.
-        """
-        return guides.read(topic, provider_factory())
 
     _run_in_worker_threads(mcp)
     _reject_outdated_calls(mcp)

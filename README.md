@@ -26,7 +26,6 @@ Tasks run as **jobs** on Rapidata: a create tool produces a **job definition** (
 | `list_jobs` | Your most recent jobs. |
 | `pause_job` / `resume_job` | Stop collecting (and spending), and continue. |
 | `get_account_balance` | Credit left, spend this period, spending cap, amount owed. |
-| `get_guide` | One of the guides the pinned `rapidata` SDK bundles, as markdown: task design rules, settings, filters, audiences, benchmarks. Read-only. |
 
 Both create tools take the **question** (`instruction`), **`responses_per_datapoint`**, classification also the **`answer_options`**, and the items as **`datapoints`**: one object per datapoint, so a missing entry can never shift the others' fields onto the wrong item.
 
@@ -95,12 +94,6 @@ Two invariants hold across the tool layer:
   snapshot if the job is paused, and a pollable `result_status` (`not_started`, `collecting`,
   `manual_review`, …) while it is still processing. Per-annotator detail is dropped unless
   `include_details=true`, and the datapoint list is capped (`max_datapoints`).
-
-### Guides
-
-`get_guide(topic)` returns a guide the pinned `rapidata` wheel bundles (`python -m rapidata skill <topic>`), because a tool description is the only text every client shows its model: Claude.ai, Claude Desktop chat and Codex apps drop server instructions. Flows and signals have no tools here, so their guides are not served. The guides teach SDK code; a preface tells the agent that their rules, filters and settings apply to the tools while their code does not. The `capabilities` guide is rendered for the caller's organization (`GET /organizations/{org}/capabilities` with the exchanged token).
-
-Each guide ends with `Guide code: <first 8 hex of the guide's SHA-256>`. A tool gated on a guide takes that code as `guide_code` and refuses a call without it, naming the guide to read; no tool is gated yet. The code is never written in a tool description, an example or an error message.
 
 ## Beyond these tools: the full SDK
 
@@ -332,7 +325,6 @@ client ──Bearer JWT──▶ /mcp ──▶ RequireAuth ─▶ FastMCP tools
 - `tools.py` — the tools; transport- and auth-agnostic, resolved through a `ClientProvider`. Every
   tool runs in a worker thread with the caller's context, so a slow call never holds the event loop
   that answers `/health`.
-- `guides.py` — the SDK's bundled guides and their codes, for `get_guide`.
 - `uploads.py` — asset-reference checks and the API's upload-session endpoints.
 - `auth.py` — the client-resolution seam (`ExchangedTokenProvider` for hosted, `EnvClientProvider`
   for local dev).
