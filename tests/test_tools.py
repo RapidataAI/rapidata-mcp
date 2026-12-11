@@ -27,6 +27,18 @@ REF_A = "3f2a9c1e-5b7d-4e2a-9c1f-0d8e7a6b5c4d.png"
 REF_B = "0d8e7a6b5c4d4e2a9c1f3f2a9c1e5b7d.mp4"
 
 
+def _code_of(topic: str) -> str:
+    """The guide code an agent reads at the end of get_guide(topic)."""
+    from importlib import resources
+
+    guide = resources.files("rapidata") / "_skill_mcp" / f"{topic}.md"
+    return hashlib.sha256(guide.read_text("utf-8").encode("utf-8")).hexdigest()[:8]
+
+
+CLASSIFICATION_CODE = _code_of("classification")
+COMPARISON_CODE = _code_of("comparison")
+
+
 class FakeAssets:
     def __init__(self) -> None:
         self.imported: list[str] = []
@@ -418,6 +430,7 @@ def test_create_classification_passes_uploaded_assets():
     result = _call(
         mcp,
         "create_classification_job_definition",
+        guide_code=CLASSIFICATION_CODE,
         name="n",
         instruction="i",
         answer_options=["yes", "no"],
@@ -450,6 +463,7 @@ def test_create_classification_without_datapoints_is_text_only():
     _call(
         mcp,
         "create_classification_job_definition",
+        guide_code=CLASSIFICATION_CODE,
         name="n",
         instruction="Is 7 prime?",
         answer_options=["yes", "no"],
@@ -469,6 +483,7 @@ def test_create_comparison_passes_uploaded_assets():
     _call(
         mcp,
         "create_comparison_job_definition",
+        guide_code=COMPARISON_CODE,
         name="n",
         instruction="Which is better?",
         datapoints=[{"media": [REF_A, REF_B]}],
@@ -495,6 +510,7 @@ def test_create_tools_reject_anything_but_a_reference(value, message):
         _call(
             mcp,
             "create_classification_job_definition",
+            guide_code=CLASSIFICATION_CODE,
             name="n",
             instruction="i",
             answer_options=["yes", "no"],
@@ -504,6 +520,7 @@ def test_create_tools_reject_anything_but_a_reference(value, message):
         _call(
             mcp,
             "create_comparison_job_definition",
+            guide_code=COMPARISON_CODE,
             name="n",
             instruction="i",
             datapoints=[{"media": [value, REF_A]}],
@@ -514,6 +531,7 @@ def test_create_tools_reject_anything_but_a_reference(value, message):
         _call(
             mcp,
             "create_comparison_job_definition",
+            guide_code=COMPARISON_CODE,
             name="n",
             instruction="i",
             datapoints=[{"media": [REF_A, REF_B], "media_context": [value]}],
@@ -528,6 +546,7 @@ def test_an_argument_from_an_older_tool_list_is_rejected_not_dropped():
         _call(
             mcp,
             "create_classification_job_definition",
+            guide_code=CLASSIFICATION_CODE,
             name="n",
             instruction="Is this a cat?",
             answer_options=["yes", "no"],
@@ -547,6 +566,7 @@ def test_a_url_where_a_reference_belongs_mentions_an_outdated_tool_list():
         _call(
             mcp,
             "create_comparison_job_definition",
+            guide_code=COMPARISON_CODE,
             name="n",
             instruction="i",
             datapoints=[{"media": ["https://example.test/a.png", REF_A]}],
@@ -558,6 +578,7 @@ def _create_comparison(mcp: FastMCP, **arguments: Any) -> dict[str, Any]:
         mcp,
         "create_comparison_job_definition",
         **{
+            "guide_code": COMPARISON_CODE,
             "name": "voice-overs",
             "instruction": "Which voice-over sounds more natural?",
             "datapoints": [{"media": [REF_A, REF_B]}],
@@ -580,6 +601,7 @@ def _create_classification(mcp: FastMCP, **arguments: Any) -> dict[str, Any]:
         mcp,
         "create_classification_job_definition",
         **{
+            "guide_code": CLASSIFICATION_CODE,
             "name": "n",
             "instruction": "Is it good?",
             "answer_options": ["yes", "no"],
@@ -613,6 +635,7 @@ def test_force_creates_a_flagged_setup_and_keeps_the_feedback():
     result = _call(
         mcp,
         "create_comparison_job_definition",
+        guide_code=COMPARISON_CODE,
         name="n",
         instruction="Which one is right?",
         datapoints=[{"media": [REF_A, REF_B]}],
@@ -651,6 +674,7 @@ def test_the_review_sees_each_pair_with_its_context():
     _call(
         mcp,
         "create_comparison_job_definition",
+        guide_code=COMPARISON_CODE,
         name="n",
         instruction="Which image matches the prompt better?",
         datapoints=[
@@ -789,6 +813,7 @@ def test_a_comparison_collects_until_each_pair_is_clear_by_default():
     result = _call(
         mcp,
         "create_comparison_job_definition",
+        guide_code=COMPARISON_CODE,
         name="n",
         instruction="Which image looks more realistic?",
         datapoints=[{"media": [REF_A, REF_B]}, {"media": [REF_B, REF_A]}],
@@ -1200,3 +1225,65 @@ def test_a_capabilities_lookup_that_fails_says_so():
     provider.api_token = _token({"sub": "customer-1"})
 
     assert "Status: unknown, the lookup failed." in _guide(mcp, "capabilities")
+
+
+@pytest.mark.parametrize("guide_code", [None, "", "00000000"])
+@pytest.mark.parametrize(
+    ("tool", "topic", "arguments"),
+    [
+        (
+            "create_classification_job_definition",
+            "classification",
+            {"answer_options": ["yes", "no"], "datapoints": [{"media": REF_A}]},
+        ),
+        (
+            "create_comparison_job_definition",
+            "comparison",
+            {"datapoints": [{"media": [REF_A, REF_B]}]},
+        ),
+    ],
+)
+def test_a_create_call_without_its_guide_code_is_refused(
+    tool, topic, arguments, guide_code
+):
+    mcp, provider = _server()
+    if guide_code is not None:
+        arguments = {**arguments, "guide_code": guide_code}
+
+    refusal = rf"call get_guide\('{topic}'\) first"
+    with pytest.raises(ToolError, match=refusal) as refused:
+        _call(mcp, tool, name="n", instruction="Is it sharp?", **arguments)
+
+    assert _code_of(topic) not in str(refused.value)
+    assert provider.client.job.created == []
+    assert provider.feedback.requests == []
+
+
+def test_the_code_at_the_end_of_the_guide_opens_the_create_tool():
+    mcp, provider = _server()
+    code = _guide(mcp, "classification").rsplit("Guide code: ", 1)[1][:8]
+
+    _create_classification(mcp, guide_code=f" {code.upper()} ")
+
+    assert len(provider.client.job.created) == 1
+
+
+def test_every_gated_tool_names_a_served_guide_and_never_shows_its_code():
+    mcp, _ = _server()
+
+    gated = {}
+    for tool in asyncio.run(mcp.list_tools()):
+        if "guide_code" not in tool.inputSchema["properties"]:
+            continue
+        description = tool.description or ""
+        [topic] = set(re.findall(r"get_guide\('([a-z-]+)'\)", description))
+        assert topic in GUIDE_TOPICS
+        shown = description + json.dumps(tool.inputSchema)
+        assert all(_code_of(t) not in shown for t in GUIDE_TOPICS)
+        assert "guide_code" not in tool.inputSchema.get("required", [])
+        gated[tool.name] = topic
+
+    assert gated == {
+        "create_classification_job_definition": "classification",
+        "create_comparison_job_definition": "comparison",
+    }

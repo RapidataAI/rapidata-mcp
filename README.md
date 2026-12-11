@@ -18,8 +18,8 @@ Tasks run as **jobs** on Rapidata: a create tool produces a **job definition** (
 |---|---|
 | `upload_media` | Turn media into **asset references**: imports public URLs or ChatGPT attachments, or opens an upload link for local files. **No spend.** |
 | `list_uploads` | The references of the files uploaded to an upload link. |
-| `create_classification_job_definition` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. |
-| `create_comparison_job_definition` | Pairwise comparison (choose between two). Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `a_b_names` names the two sides in the results. |
+| `create_classification_job_definition` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. Needs the code from `get_guide('classification')`. |
+| `create_comparison_job_definition` | Pairwise comparison (choose between two). Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `a_b_names` names the two sides in the results. Needs the code from `get_guide('comparison')`. |
 | `start_job` | Run a draft job definition — **the single step that spends.** `audience_id` (default `global`, or a curated or dashboard-built audience) and optional `filters` (countries, languages). |
 | `get_job_status` | Status and percent done. |
 | `get_job_results` | Partial once paused, final once complete; **never blocks.** |
@@ -102,7 +102,7 @@ Two invariants hold across the tool layer:
 
 `get_guide(topic)` returns the MCP guide the pinned `rapidata` SDK builds (`rapidata/_skill_mcp/<topic>.md`), because a tool description is the only text every client shows its model: Claude.ai, Claude Desktop chat and Codex apps drop server instructions. The SDK builds its own guides and these from one source, so the rules match while the MCP guides name tools and `settings.*` instead of Python. A topic is served only once this server has the tools it describes (today: classification, comparison, filters, reference, errors, billing, capabilities); a test checks that every tool and setting a served guide names exists here. The `capabilities` guide is rendered for the caller's organization (`GET /organizations/{org}/capabilities` with the exchanged token).
 
-Each guide ends with `Guide code: <first 8 hex of the SHA-256 of the built guide>`, for tools gated on that guide; none is gated yet. The code is never written in a tool description, an example or an error message.
+Each guide ends with `Guide code: <first 8 hex of the SHA-256 of the built guide>`. A tool that creates a job definition takes the code of its job type's guide as `guide_code` and refuses a call without it, answering "call get_guide('<topic>') first", so an agent reads the guide before its first create; once per conversation is enough, since the code changes only with the guide's text. Tools that change a job definition, and the audience and benchmark tools, get the same check as they ship. Reading, starting, pausing, deleting and uploading are never gated. The code is never written in a tool description, an example or an error message.
 
 ## Beyond these tools: the full SDK
 
