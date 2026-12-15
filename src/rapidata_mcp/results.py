@@ -1,11 +1,5 @@
-"""Shaping of job results for return over MCP.
-
-Raw results carry one ``detailedResults`` entry per individual response — each
-with the annotator's country, language, demographics and reliability score.
-For a job with thousands of responses that payload is far too large to hand
-back to an agent verbatim, so detail is dropped unless explicitly requested and
-the datapoint list is capped.
-"""
+"""Job results shaped for MCP: per-response detail is dropped unless asked for and
+the datapoint list is capped, as a large job's raw results overwhelm an agent."""
 
 from __future__ import annotations
 
@@ -33,12 +27,7 @@ def summarize_results(
     total = len(items)
     shown = items[:max_datapoints]
 
-    out_items: list[dict[str, Any]] = []
-    for item in shown:
-        if include_details:
-            out_items.append(item)
-        else:
-            out_items.append({k: v for k, v in item.items() if k != _DETAIL_KEY})
+    out_items = shown if include_details else [_drop_details(item) for item in shown]
 
     return {
         "info": results.get("info", {}),
@@ -48,3 +37,13 @@ def summarize_results(
         "truncated": total > len(out_items),
         "results": out_items,
     }
+
+
+def _drop_details(item: dict[str, Any]) -> dict[str, Any]:
+    """The entry without its per-response detail, also inside a ranking's matchups."""
+    kept = {k: v for k, v in item.items() if k != _DETAIL_KEY}
+    if isinstance(kept.get("results"), list):
+        kept["results"] = [
+            _drop_details(m) if isinstance(m, dict) else m for m in kept["results"]
+        ]
+    return kept

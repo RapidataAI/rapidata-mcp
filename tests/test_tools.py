@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +38,11 @@ def _code_of(topic: str) -> str:
 
 CLASSIFICATION_CODE = _code_of("classification")
 COMPARISON_CODE = _code_of("comparison")
+RANKING_CODE = _code_of("ranking")
+
+
+def _references(count: int) -> list[str]:
+    return [f"{uuid.UUID(int=i + 1)}.png" for i in range(count)]
 
 
 class FakeAssets:
@@ -76,6 +82,7 @@ class FakeJobs:
 
     create_classification_job_definition = _create
     create_compare_job_definition = _create
+    create_ranking_job_definition = _create
 
     def get_job_definition_by_id(self, job_definition_id: str) -> FakeDefinition:
         return FakeDefinition(id=job_definition_id, name="n", _job_details_page="u")
@@ -91,6 +98,7 @@ class FakeJob:
         self.job_details_page = f"https://app.example.test/job/{job_id}"
         self.status = status
         self.preliminary: list[bool] = []
+        self.results: dict[str, Any] = {"info": {}, "results": [{"a": 1}]}
 
     def get_status(self) -> str:
         return self.status
@@ -108,7 +116,7 @@ class FakeJob:
 
     def get_results(self, preliminary_results: bool = False) -> dict[str, Any]:
         self.preliminary.append(preliminary_results)
-        return {"info": {}, "summary": {}, "results": [{"a": 1}]}
+        return self.results
 
 
 class FakeAudience:
@@ -1140,6 +1148,124 @@ def test_a_comparison_takes_its_own_settings():
     assert names == ["AllowNeitherBothSetting"]
 
 
+def _create_ranking(mcp: FastMCP, **arguments: Any) -> dict[str, Any]:
+    return _call(
+        mcp,
+        "create_ranking_job_definition",
+        **{
+            "guide_code": RANKING_CODE,
+            "name": "n",
+            "instruction": "Which image is sharper?",
+            "datapoints": [{"media": [REF_A, REF_B]}],
+            "comparison_budget_per_ranking": 10,
+            **arguments,
+        },
+    )
+
+
+def test_a_ranking_hands_each_group_and_its_fields_to_the_sdk():
+    import rapidata
+
+    mcp, provider = _server()
+    a, b, c = (rapidata.UploadedAsset(r) for r in _references(3))
+
+    _create_ranking(
+        mcp,
+        datapoints=[
+            {"media": [a.name, b.name, c.name], "context": "a cat"},
+            {"media": [b.name, a.name], "media_context": [c.name]},
+        ],
+        comparison_budget_per_ranking=30,
+        random_comparisons_ratio=0.2,
+        settings={"allow_neither_both": True},
+    )
+
+    [created] = provider.client.job.created
+    assert created["datapoints"] == [[a, b, c], [b, a]]
+    assert created["contexts"] == ["a cat", None]
+    assert created["media_contexts"] == [None, [c]]
+    assert created["comparison_budget_per_ranking"] == 30
+    assert created["responses_per_comparison"] == 1
+    assert created["random_comparisons_ratio"] == 0.2
+    [setting] = created["settings"]
+    assert type(setting).__name__ == "AllowNeitherBothSetting"
+    assert "private_metadata" not in created
+
+
+@pytest.mark.parametrize(
+    ("sizes", "budget", "responses", "expected"),
+    [
+        ([3, 2], 6, 1, (3 + 1) * 2),
+        ([3], 1, 1, 3),
+        ([10], 90, 3, 45 * 2 * 3),
+        ([11, 2], 50, 2, 2 * 50 * 2),
+    ],
+)
+def test_a_ranking_counts_the_responses_the_sdk_collects(
+    sizes, budget, responses, expected
+):
+    mcp, _ = _server()
+    references = iter(_references(sum(sizes)))
+
+    result = _create_ranking(
+        mcp,
+        datapoints=[{"media": [next(references) for _ in range(n)]} for n in sizes],
+        comparison_budget_per_ranking=budget,
+        responses_per_comparison=responses,
+    )
+
+    assert result["total_responses"] == expected
+
+
+def test_a_ranking_that_names_an_item_twice_is_refused():
+    mcp, provider = _server()
+
+    with pytest.raises(ToolError, match=r"datapoints\[1\]\.media names an asset twice"):
+        _create_ranking(
+            mcp,
+            datapoints=[{"media": [REF_A, REF_B]}, {"media": [REF_A, REF_B, REF_A]}],
+        )
+    assert provider.client.job.created == []
+    assert provider.feedback.requests == []
+
+
+def test_the_review_sees_a_ranking_by_its_first_ten_items():
+    mcp, provider = _server()
+    references = _references(12)
+
+    _create_ranking(mcp, datapoints=[{"media": references, "context": "a cat"}])
+
+    [review] = provider.feedback.requests
+    assert review["taskType"] == "ranking"
+    assert review["datapoints"] == [{"assets": references[:10], "context": "a cat"}]
+
+
+def test_a_ranking_refuses_a_setting_only_comparison_takes():
+    mcp, provider = _server()
+
+    with pytest.raises(ToolError, match="settings"):
+        _create_ranking(mcp, settings={"reference_overlay": True})
+    assert provider.client.job.created == []
+
+
+def test_ranking_results_drop_the_detail_inside_each_matchup_unless_asked():
+    mcp, provider = _server()
+    job = provider.client.job.jobs["job_1"] = FakeJob("job_1", status="Completed")
+    matchup = {"winner": "a.png", "detailedResults": [{"votedFor": "a.png"}]}
+    job.results = {
+        "info": {"type": "Ranking"},
+        "results": [{"group": "0", "summary": {"a.png": 1210}, "results": [matchup]}],
+    }
+
+    shaped = _call(mcp, "get_job_results", job_id="job_1")
+    detailed = _call(mcp, "get_job_results", job_id="job_1", include_details=True)
+
+    assert shaped["results"] == [
+        {"group": "0", "summary": {"a.png": 1210}, "results": [{"winner": "a.png"}]}
+    ]
+    assert detailed["results"][0]["results"] == [matchup]
+
+
 def _guide(mcp: FastMCP, topic: str) -> str:
     [content] = asyncio.run(mcp.call_tool("get_guide", {"topic": topic}))
     assert isinstance(content, TextContent)
@@ -1180,6 +1306,7 @@ def test_a_served_guide_names_only_tools_and_settings_this_server_has(topic):
     settings_of = {
         "classification": set(tools.ClassificationSettings.model_fields),
         "comparison": set(tools.ComparisonSettings.model_fields),
+        "ranking": set(tools.RankingSettings.model_fields),
     }
     any_settings = set().union(*settings_of.values())
 
@@ -1192,7 +1319,7 @@ def test_a_served_guide_names_only_tools_and_settings_this_server_has(topic):
 
 
 @pytest.mark.parametrize(
-    "topic", ["ranking", "annotation", "settings", "audiences", "benchmarks", "flows"]
+    "topic", ["annotation", "settings", "audiences", "benchmarks", "flows"]
 )
 def test_a_guide_for_tools_this_server_lacks_is_not_served(topic):
     mcp, _ = _server()
@@ -1241,6 +1368,14 @@ def test_a_capabilities_lookup_that_fails_says_so():
             "comparison",
             {"datapoints": [{"media": [REF_A, REF_B]}]},
         ),
+        (
+            "create_ranking_job_definition",
+            "ranking",
+            {
+                "datapoints": [{"media": [REF_A, REF_B]}],
+                "comparison_budget_per_ranking": 10,
+            },
+        ),
     ],
 )
 def test_a_create_call_without_its_guide_code_is_refused(
@@ -1286,4 +1421,5 @@ def test_every_gated_tool_names_a_served_guide_and_never_shows_its_code():
     assert gated == {
         "create_classification_job_definition": "classification",
         "create_comparison_job_definition": "comparison",
+        "create_ranking_job_definition": "ranking",
     }
