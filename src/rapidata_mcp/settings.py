@@ -59,12 +59,7 @@ class SettingsTable:
             value_type = _VALUE_TYPES[row["value"]] if "value" in row else bool
             fields[name] = (
                 value_type | None,
-                Field(
-                    None,
-                    ge=row.get("min"),
-                    le=row.get("max"),
-                    description=row["description"],
-                ),
+                Field(None, ge=row.get("min"), le=row.get("max")),
             )
             sdk_settings[name] = (setting, "value" in row)
         title = task.title().replace("_", "")
