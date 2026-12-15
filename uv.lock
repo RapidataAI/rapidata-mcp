@@ -1736,7 +1736,7 @@ wheels = [
 
 [[package]]
 name = "rapidata"
-version = "3.34.3"
+version = "3.34.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "authlib" },
@@ -1759,9 +1759,9 @@ dependencies = [
     { name = "tinytag" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/0b/4a7f87790c62de8a913d350e27b888d1467abe48ff3defddbd1eb7f63d0b/rapidata-3.34.3.tar.gz", hash = "sha256:ce917b24c69a1d6db7f1d6ebbf4644e7db3957f62b20a86605be63157a0c35ce", size = 1247027, upload-time = "2026-12-14T12:36:18.227Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/95/01c9576d1d3f91585700e993d1c7a082d09484fd5edd39d85f7ae3b377b0/rapidata-3.34.4.tar.gz", hash = "sha256:f3d7c3955efe82ef0f4480bc600ad921dc5c9284f61f86fafbfee7c232c5ec78", size = 1248261, upload-time = "2026-12-15T11:07:03.484Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/1b/5ed5f0bd38083b7d6edcafd9e3c1a960af148c846f10d3a55abee4a78ee3/rapidata-3.34.3-py3-none-any.whl", hash = "sha256:410545ba6b9d44b126b226c68a6c3dd15e331225139f7308a1ef66ca13a2f243", size = 4129412, upload-time = "2026-12-14T12:36:16.474Z" },
+    { url = "https://files.pythonhosted.org/packages/76/c7/7efebfadfba01f657e39fb4dd894f14ad098a221addcbfffc08572f56045/rapidata-3.34.4-py3-none-any.whl", hash = "sha256:55a9bbc10dac4a7e0f84747f83a935046f7e5e686570d807b79b37e60635f3c7", size = 4131013, upload-time = "2026-12-15T11:07:01.475Z" },
 ]
 
 [[package]]
@@ -1800,7 +1800,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.27.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.27.0" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8.0" },
-    { name = "rapidata", specifier = "==3.34.3" },
+    { name = "rapidata", specifier = "==3.34.4" },
     { name = "starlette", specifier = ">=0.40.0" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0" },
     { name = "typing-extensions", specifier = ">=4.12" },
