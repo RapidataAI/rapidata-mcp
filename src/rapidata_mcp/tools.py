@@ -119,9 +119,8 @@ _OUTDATED_TOOLS = (
 )
 
 _FORCE_DESCRIPTION = (
-    "Create the draft even though Rapidata's setup review flags the setup. Only "
-    "after the user has seen the feedback and wants this exact setup anyway; the "
-    "feedback still comes back."
+    "Create it although the setup review flags it; only once the user has seen the "
+    "feedback."
 )
 
 _USE_REFERENCES = (
@@ -130,23 +129,8 @@ _USE_REFERENCES = (
     "they take nothing else."
 )
 
-_CONTEXT_DESCRIPTION = (
-    "Text shown with the question for this datapoint, e.g. the prompt an image was "
-    "made from: one sentence under 150 characters."
-)
-_MEDIA_CONTEXT_DESCRIPTION = (
-    "Up to 10 asset references shown next to the datapoint for reference, e.g. the "
-    "original of an edited image."
-)
-_METADATA_DESCRIPTION = (
-    "Your own keys and values, never shown to annotators. They come back with this "
-    "datapoint in the results, to join them with your data."
-)
-
-_SETTINGS_DESCRIPTION = (
-    "Display and behavior settings, each true or a number. Leave it out unless a case "
-    "in get_guide for this job type fits."
-)
+_NAME_DESCRIPTION = "Internal label; annotators never see it."
+_SETTINGS_DESCRIPTION = "Optional; the guide's 'Every setting of this job type'."
 _SETTINGS = SettingsTable.load()
 ClassificationSettings = _SETTINGS.build_model("classification")
 ComparisonSettings = _SETTINGS.build_model("comparison")
@@ -186,27 +170,14 @@ class UploadList(TypedDict):
     next_step: str
 
 
-_Context = Annotated[str | None, Field(description=_CONTEXT_DESCRIPTION)]
-_MediaContext = Annotated[
-    list[str] | None,
-    Field(min_length=1, max_length=10, description=_MEDIA_CONTEXT_DESCRIPTION),
-]
-_Metadata = Annotated[dict[str, str] | None, Field(description=_METADATA_DESCRIPTION)]
+_MediaContext = Annotated[list[str] | None, Field(min_length=1, max_length=10)]
 
 
 class Datapoint(TypedDict):
-    media: Annotated[
-        str,
-        Field(
-            description=(
-                "The asset reference of the item to label, as upload_media or "
-                "list_uploads returned it; never a URL or a file path."
-            )
-        ),
-    ]
-    context: NotRequired[_Context]
+    media: Annotated[str, Field(description="An asset reference from upload_media.")]
+    context: NotRequired[str | None]
     media_context: NotRequired[_MediaContext]
-    metadata: NotRequired[_Metadata]
+    metadata: NotRequired[dict[str, str] | None]
 
 
 class ComparisonDatapoint(TypedDict):
@@ -215,16 +186,12 @@ class ComparisonDatapoint(TypedDict):
         Field(
             min_length=2,
             max_length=2,
-            description=(
-                "The asset references of the two items to choose between, [a, b], "
-                "as upload_media or list_uploads returned them; never URLs or file "
-                "paths."
-            ),
+            description="Two asset references from upload_media, [a, b].",
         ),
     ]
-    context: NotRequired[_Context]
+    context: NotRequired[str | None]
     media_context: NotRequired[_MediaContext]
-    metadata: NotRequired[_Metadata]
+    metadata: NotRequired[dict[str, str] | None]
 
 
 class TaskFeedback(TypedDict):
@@ -613,46 +580,23 @@ def register_tools(
         ),
     )
     def create_classification_job_definition(
-        name: Annotated[
-            str,
-            Field(
-                description=(
-                    "Internal label for the job definition; not shown to annotators."
-                )
-            ),
-        ],
+        name: Annotated[str, Field(description=_NAME_DESCRIPTION)],
         instruction: Annotated[
-            str, Field(description="The question annotators answer for each item.")
+            str, Field(description="The question annotators answer.")
         ],
         answer_options: Annotated[
             list[str],
-            Field(
-                min_length=2,
-                description=(
-                    "The answers annotators pick between, shown verbatim; results "
-                    "are tallied per option text."
-                ),
-            ),
+            Field(min_length=2, description="The answers to pick from, verbatim."),
         ],
         datapoints: Annotated[
             list[Datapoint] | None,
             Field(
                 min_length=1,
-                description=(
-                    "One object per item to label (image, video or audio). Omit "
-                    "only for a genuinely text-only question with no media at all; "
-                    "annotators then see a generic placeholder image."
-                ),
+                description="One object per item; leave out for a text-only question.",
             ),
         ] = None,
         responses_per_datapoint: Annotated[
-            int,
-            Field(
-                description=(
-                    "Human responses to collect per item, at least 10: with fewer, "
-                    "one misread answer can flip a result."
-                )
-            ),
+            int, Field(description="Responses per item, at least 10.")
         ] = 10,
         settings: Annotated[
             ClassificationSettings | None,  # pyright: ignore[reportInvalidTypeForm]
@@ -664,21 +608,10 @@ def register_tools(
             Field(description="The code at the end of get_guide('classification')."),
         ] = None,
     ) -> DraftResult:
-        """Create a classification job definition: humans pick one answer per item.
+        """Draft a classification job definition: people pick one answer per item.
 
-        Call get_guide('classification') first and pass the code at its end as
-        ``guide_code``; without it the call is refused.
-
-        Media goes in as asset references from ``upload_media``, never as URLs or
-        paths. Leave ``datapoints`` out only for a text-only question: never as a
-        fallback for media you could not upload.
-
-        Rapidata first reviews the setup against its task design rules. When the
-        review flags it, nothing is created: ``created`` is false and ``feedback``
-        says what to fix. Otherwise it creates a DRAFT job definition and does NOT
-        start collecting responses (or spend): it returns ``confirmation_required``
-        and expects you to confirm the cost with the user, then call ``start_job``,
-        which picks who answers.
+        Read get_guide('classification') first: it explains every parameter and
+        setting, and ends with the guide_code this tool requires.
         """
         guides.require_code("classification", guide_code)
         items = (
@@ -732,28 +665,20 @@ def register_tools(
         ),
     )
     def create_comparison_job_definition(
-        name: Annotated[
-            str,
-            Field(
-                description=(
-                    "Internal label for the job definition; not shown to annotators."
-                )
-            ),
-        ],
+        name: Annotated[str, Field(description=_NAME_DESCRIPTION)],
         instruction: Annotated[
-            str, Field(description="The question annotators answer for each pair.")
+            str, Field(description="The question annotators answer.")
         ],
         datapoints: Annotated[
             list[ComparisonDatapoint],
-            Field(min_length=1, description="One object per pair to compare."),
+            Field(min_length=1, description="One object per pair."),
         ],
         responses_per_datapoint: Annotated[
             int | None,
             Field(
                 description=(
-                    "Leave it out: each pair then collects responses until its "
-                    f"result is clear ({_ADAPTIVE_TYPICAL}). Set a number, at least "
-                    "10, only when the user wants exactly that many per pair."
+                    "Leave out to stop each pair once its result is clear; a number, "
+                    "at least 10, fixes the count."
                 )
             ),
         ] = None,
@@ -762,11 +687,7 @@ def register_tools(
             Field(
                 min_length=2,
                 max_length=2,
-                description=(
-                    "Two different names for the first and the second item of every "
-                    "pair, e.g. the two models compared; results show them instead "
-                    "of A and B."
-                ),
+                description="Names of the first and second item, used in results.",
             ),
         ] = None,
         settings: Annotated[
@@ -779,18 +700,10 @@ def register_tools(
             Field(description="The code at the end of get_guide('comparison')."),
         ] = None,
     ) -> DraftResult:
-        """Create a comparison job definition: humans choose between two items.
+        """Draft a comparison job definition: people pick the better of two items.
 
-        Call get_guide('comparison') first and pass the code at its end as
-        ``guide_code``; without it the call is refused.
-
-        Useful for evaluating or ranking outputs (e.g. which of two images better
-        matches a prompt). Like classification, Rapidata first reviews the setup
-        and creates nothing when the review flags it (``created`` false, see
-        ``feedback``); otherwise it creates a DRAFT job definition and only spends
-        once you confirm the cost with the user and call ``start_job``. Each
-        datapoint's ``media`` holds exactly two asset references from
-        ``upload_media`` (never URLs or paths). ``start_job`` picks who answers.
+        Read get_guide('comparison') first: it explains every parameter and setting,
+        and ends with the guide_code this tool requires.
         """
         guides.require_code("comparison", guide_code)
         items = _SdkDatapoints.split(datapoints)
@@ -1181,8 +1094,35 @@ def register_tools(
         """
         return guides.read(topic, provider_factory())
 
+    _drop_schema_titles(mcp)
     _run_in_worker_threads(mcp)
     _reject_outdated_calls(mcp)
+
+
+def _drop_schema_titles(mcp: FastMCP) -> None:
+    """Remove the title pydantic derives for every property and model: each client
+    loads every tool definition into every chat, and the titles repeat the names."""
+    for tool in mcp._tool_manager.list_tools():
+        tool.parameters = _strip_titles(tool.parameters)
+        output_schema = tool.fn_metadata.output_schema
+        if output_schema is not None:
+            tool.fn_metadata.output_schema = _strip_titles(output_schema)
+
+
+def _strip_titles(schema: Any) -> Any:
+    if isinstance(schema, list):
+        return [_strip_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    stripped = {}
+    for key, value in schema.items():
+        if key == "title":
+            continue
+        if key in ("properties", "$defs"):
+            stripped[key] = {name: _strip_titles(sub) for name, sub in value.items()}
+        else:
+            stripped[key] = _strip_titles(value)
+    return stripped
 
 
 def _run_in_worker_threads(mcp: FastMCP) -> None:

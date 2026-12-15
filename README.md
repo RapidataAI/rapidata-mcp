@@ -39,7 +39,11 @@ Both create tools take the **question** (`instruction`), **`responses_per_datapo
 
 Classification's `datapoints` is **optional**, for a genuinely text-only question: omit it and the crowd answers the instruction on its own against a generic placeholder image.
 
-Both create tools take an optional **`settings`** object, e.g. `{"no_shuffle": true}` for a scale or `{"play_video_percentage": 50}`. Its fields are built from the name table the pinned `rapidata` SDK ships (`rapidata/_skill_src/names.toml`): each setting the table gives a job type, except those marked `mcp = false`, with the table's description and bounds. Any other key is refused.
+Both create tools take an optional **`settings`** object, e.g. `{"no_shuffle": true}` for a scale or `{"play_video_percentage": 50}`. Its fields are built from the name table the pinned `rapidata` SDK ships (`rapidata/_skill_src/names.toml`): each setting the table gives a job type, except those marked `mcp = false`, with the table's bounds. Any other key is refused. The tool does not describe them: each job type's guide ends with "Every setting of this job type", built from the same table.
+
+### Tool definitions stay small
+
+Every client loads every tool definition into every chat that has the connector on, so a gated tool says in a line or two what it does and points to its guide, and each parameter gets one short line; what the guide explains, the tool does not repeat. Pydantic's per-property titles are dropped from every schema. `tests/test_tool_definitions.py` holds each definition to 5 KB and the whole `tools/list` to 60 KB, the budget for the 39 planned tools, and checks that the guide explains every setting a create tool takes.
 
 How many responses a task collects follows the SDK's stopping rules:
 
