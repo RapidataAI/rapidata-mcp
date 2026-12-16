@@ -18,12 +18,13 @@ from rapidata_mcp.telemetry import traced_http_client
 
 logger = logging.getLogger(__name__)
 
-# The SDK builds an MCP guide for every topic; one is served once this server has the
-# tools it describes (annotation, settings, audiences and benchmarks follow).
+# The SDK builds an MCP guide for every topic; one is served once this server has a
+# tool it describes (settings, audiences and benchmarks follow).
 GuideTopic = Literal[
     "classification",
     "comparison",
     "ranking",
+    "annotation",
     "filters",
     "reference",
     "errors",

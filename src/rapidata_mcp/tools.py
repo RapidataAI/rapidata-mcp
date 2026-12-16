@@ -1,10 +1,10 @@
 """The Rapidata MCP tool layer.
 
 Exposes the tools that let an MCP-capable agent run human labeling jobs on
-Rapidata: upload media as asset references, create a classification, comparison or
-ranking job definition from them (a draft, no spend), start it on an audience (the
-single money-spending step), follow, pause and resume it, fetch shaped results, and
-read Rapidata's guides.
+Rapidata: upload media as asset references, create a classification, comparison,
+ranking or free text job definition from them (a draft, no spend), start it on an
+audience (the single money-spending step), follow, pause and resume it, fetch shaped
+results, and read Rapidata's guides.
 
 The create step never spends: it produces a *draft job definition* and asks the
 caller to confirm with the user before ``start_job`` runs it on an audience.
@@ -136,6 +136,7 @@ _SETTINGS = SettingsTable.load()
 ClassificationSettings = _SETTINGS.build_model("classification")
 ComparisonSettings = _SETTINGS.build_model("comparison")
 RankingSettings = _SETTINGS.build_model("ranking")
+FreeTextSettings = _SETTINGS.build_model("free_text")
 
 
 # ChatGPT's file object; its app review rejects a schema that drops one of the four
@@ -849,6 +850,86 @@ def register_tools(
         )
 
     @mcp.tool(
+        title="Create free text job definition",
+        annotations=ToolAnnotations(
+            title="Create free text job definition",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=_OPEN_WORLD,
+        ),
+    )
+    def create_free_text_job_definition(
+        name: Annotated[str, Field(description=_NAME_DESCRIPTION)],
+        instruction: Annotated[
+            str, Field(description="The question annotators answer.")
+        ],
+        datapoints: Annotated[
+            list[Datapoint] | None,
+            Field(
+                min_length=1,
+                description="One object per item; leave out for a text-only question.",
+            ),
+        ] = None,
+        responses_per_datapoint: Annotated[
+            int, Field(description="Responses per item, at least 10.")
+        ] = 10,
+        settings: Annotated[
+            FreeTextSettings | None,  # pyright: ignore[reportInvalidTypeForm]
+            Field(description=_SETTINGS_DESCRIPTION),
+        ] = None,
+        force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
+        guide_code: Annotated[
+            str | None,
+            Field(description="The code at the end of get_guide('annotation')."),
+        ] = None,
+    ) -> DraftResult:
+        """Draft a free text job definition: people type a short answer per item.
+
+        Read get_guide('annotation') first: it explains the task rules, every setting
+        and the results, and ends with the guide_code this tool requires.
+        """
+        guides.require_code("annotation", guide_code)
+        items = (
+            _SdkDatapoints.split(datapoints)
+            if datapoints
+            else _SdkDatapoints(media=[_PLACEHOLDER_IMAGE_URL])
+        )
+
+        provider = provider_factory()
+        client = provider.get_client()
+        total_responses = len(items.media) * responses_per_datapoint
+        check, feedback = _check_setup(
+            provider,
+            client,
+            task_type="freeText",
+            instruction=instruction,
+            answer_options=None,
+            datapoints=items.shape_for_review(),
+        )
+        if check == "flagged" and not force:
+            return _not_created(name, total_responses, feedback)
+
+        definition = client.job.create_free_text_job_definition(
+            name=name,
+            instruction=instruction,
+            datapoints=items.media,
+            responses_per_datapoint=responses_per_datapoint,
+            contexts=items.contexts,
+            media_contexts=items.media_contexts,
+            settings=settings.build_sdk_settings() if settings else None,
+            private_metadata=items.private_metadata,
+        )
+        return _draft_result(
+            client,
+            definition,
+            total_responses,
+            responses_per_datapoint,
+            check,
+            feedback,
+        )
+
+    @mcp.tool(
         title="Start job",
         annotations=ToolAnnotations(
             title="Start job",
@@ -1181,10 +1262,11 @@ def register_tools(
             GuideTopic,
             Field(
                 description=(
-                    "classification, comparison or ranking: everything to design that "
-                    "job definition, its settings and its results. filters: countries "
-                    "and languages. reference: stopping rules and result fields. "
-                    "errors, billing, capabilities (features enabled per organization)."
+                    "classification, comparison, ranking, annotation (free text): "
+                    "everything to design that job definition, its settings and its "
+                    "results. filters: countries and languages. reference: stopping "
+                    "rules and result fields. errors, billing, capabilities (features "
+                    "enabled per organization)."
                 )
             ),
         ],
@@ -1271,7 +1353,7 @@ def _check_setup(
     provider: ClientProvider,
     client: RapidataClient,
     *,
-    task_type: Literal["classify", "compare", "ranking"],
+    task_type: Literal["classify", "compare", "ranking", "freeText"],
     instruction: str,
     answer_options: list[str] | None,
     datapoints: list[dict[str, Any]],

@@ -21,15 +21,16 @@ Tasks run as **jobs** on Rapidata: a create tool produces a **job definition** (
 | `create_classification_job_definition` | Humans pick one option per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. Needs the code from `get_guide('classification')`. |
 | `create_comparison_job_definition` | Pairwise comparison (choose between two). Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. `a_b_names` names the two sides in the results. Needs the code from `get_guide('comparison')`. |
 | `create_ranking_job_definition` | Humans order items by picking the better of two at a time; each datapoint is one ranking, and its results give each item's score. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. Needs the code from `get_guide('ranking')`. |
+| `create_free_text_job_definition` | Humans type a short answer per item. Once the setup review passes, creates a draft job definition with its dollar estimate and the credit left — **no spend**. Needs the code from `get_guide('annotation')`. |
 | `start_job` | Run a draft job definition — **the single step that spends.** `audience_id` (default `global`, or a curated or dashboard-built audience) and optional `filters` (countries, languages). |
 | `get_job_status` | Status and percent done. |
 | `get_job_results` | Partial once paused, final once complete; **never blocks.** |
 | `list_jobs` | Your most recent jobs. |
 | `pause_job` / `resume_job` | Stop collecting (and spending), and continue. |
 | `get_account_balance` | Credit left, spend this period, spending cap, amount owed. |
-| `get_guide` | Rapidata's guide on a topic, as markdown: how to design a classification, comparison or ranking, which settings fit which case, filters, result fields, errors, billing, capabilities. Read-only. |
+| `get_guide` | Rapidata's guide on a topic, as markdown: how to design a classification, comparison, ranking or free text job, which settings fit which case, filters, result fields, errors, billing, capabilities. Read-only. |
 
-The create tools take the **question** (`instruction`) and the items as **`datapoints`**: one object per datapoint, so a missing entry can never shift the others' fields onto the wrong item. Classification also takes the **`answer_options`**; classification and comparison take **`responses_per_datapoint`**, ranking takes **`comparison_budget_per_ranking`**, **`responses_per_comparison`** and **`random_comparisons_ratio`**.
+The create tools take the **question** (`instruction`) and the items as **`datapoints`**: one object per datapoint, so a missing entry can never shift the others' fields onto the wrong item. Classification also takes the **`answer_options`**; classification, comparison and free text take **`responses_per_datapoint`**, ranking takes **`comparison_budget_per_ranking`**, **`responses_per_comparison`** and **`random_comparisons_ratio`**. Free text takes the same datapoint objects as classification.
 
 | Field | Classification | Comparison | Ranking |
 |---|---|---|---|
@@ -38,7 +39,7 @@ The create tools take the **question** (`instruction`) and the items as **`datap
 | `media_context` | Optional list of up to 10 asset references shown next to the item for reference. | Same. | Same, for every pair of the ranking. |
 | `metadata` | Optional string keys and values, never shown to annotators; they come back with the datapoint's results. | Same. | Not taken; the SDK's ranking has none. |
 
-Classification's `datapoints` is **optional**, for a genuinely text-only question: omit it and the crowd answers the instruction on its own against a generic placeholder image.
+Classification's and free text's `datapoints` are **optional**, for a genuinely text-only question: omit them and the crowd answers the instruction on its own against a generic placeholder image.
 
 Every create tool takes an optional **`settings`** object, e.g. `{"no_shuffle": true}` for a scale or `{"play_video_percentage": 50}`. Its fields are built from the name table the pinned `rapidata` SDK ships (`rapidata/_skill_src/names.toml`): each setting the table gives a job type, except those marked `mcp = false`, with the table's bounds. Any other key is refused. The tool does not describe them: each job type's guide ends with "Every setting of this job type", built from the same table.
 
@@ -51,7 +52,7 @@ How many responses a task collects follows the SDK's stopping rules:
 | Tool | Default | Options |
 |---|---|---|
 | `create_comparison_job_definition` | Adaptive stopping (`AdaptiveStopping()`): each pair collects until its result is clear, about 21 responses on average (7 for a clear pair, around 31 for a close one), capped at 100. | `responses_per_datapoint` for exactly that many per pair. |
-| `create_classification_job_definition` | 10 responses per item. | `responses_per_datapoint` for another fixed count, at least 10. |
+| `create_classification_job_definition`, `create_free_text_job_definition` | 10 responses per item. | `responses_per_datapoint` for another fixed count, at least 10. |
 | `create_ranking_job_definition` | 1 response per comparison, `comparison_budget_per_ranking` comparisons per ranking. When no ranking has more than 10 items, every pair is compared as often as the largest ranking's budget per pair allows, at least once; otherwise each ranking is matched adaptively within its budget. | `responses_per_comparison`; `random_comparisons_ratio` (default 0.5) for the share of random pairs in adaptive matching. |
 
 ### Setup review before the draft
@@ -107,18 +108,18 @@ Two invariants hold across the tool layer:
 
 ### Guides
 
-`get_guide(topic)` returns the MCP guide the pinned `rapidata` SDK builds (`rapidata/_skill_mcp/<topic>.md`), because a tool description is the only text every client shows its model: Claude.ai, Claude Desktop chat and Codex apps drop server instructions. The SDK builds its own guides and these from one source, so the rules match while the MCP guides name tools and `settings.*` instead of Python. A topic is served only once this server has the tools it describes (today: classification, comparison, ranking, filters, reference, errors, billing, capabilities); a test checks that every tool and setting a served guide names exists here. The `capabilities` guide is rendered for the caller's organization (`GET /organizations/{org}/capabilities` with the exchanged token).
+`get_guide(topic)` returns the MCP guide the pinned `rapidata` SDK builds (`rapidata/_skill_mcp/<topic>.md`), because a tool description is the only text every client shows its model: Claude.ai, Claude Desktop chat and Codex apps drop server instructions. The SDK builds its own guides and these from one source, so the rules match while the MCP guides name tools and `settings.*` instead of Python. A topic is served once this server has a tool it describes (today: classification, comparison, ranking, annotation, filters, reference, errors, billing, capabilities); a test checks that every tool and setting a served guide names exists here. The one exception: the `annotation` guide also covers select words, locate and draw, whose tools come later, so a setting only those job types take (`locate_min_points`, `locate_max_points`) may be named before any tool here takes it. The `capabilities` guide is rendered for the caller's organization (`GET /organizations/{org}/capabilities` with the exchanged token).
 
 Each guide ends with `Guide code: <first 8 hex of the SHA-256 of the built guide>`. A tool that creates a job definition takes the code of its job type's guide as `guide_code` and refuses a call without it, answering "call get_guide('<topic>') first", so an agent reads the guide before its first create; once per conversation is enough, since the code changes only with the guide's text. Tools that change a job definition, and the audience and benchmark tools, get the same check as they ship. Reading, starting, pausing, deleting and uploading are never gated. The code is never written in a tool description, an example or an error message.
 
 ## Beyond these tools: the full SDK
 
-These MCP tools are a deliberately small, safe slice — classification, comparison and ranking on
-the global, a curated or a dashboard-built audience, narrowed by country or language. The [Rapidata Python SDK](https://docs.rapidata.ai/) (`rapidata`) is far more
-powerful and is the right tool once you outgrow the three task types here:
+These MCP tools are a deliberately small, safe slice — classification, comparison, ranking and
+free text on the global, a curated or a dashboard-built audience, narrowed by country or language. The [Rapidata Python SDK](https://docs.rapidata.ai/) (`rapidata`) is far more
+powerful and is the right tool once you outgrow the four task types here:
 
-- **Every task type** — draw, locate, free text, select words, timestamp (not just
-  classify/compare/rank).
+- **Every task type** — draw, locate, select words, timestamp (not just
+  classify/compare/rank/free text).
 - **Building custom audiences** — train annotators on qualification examples, and target by
   age, gender, device, and more.
 - **Benchmarks / leaderboards (MRI)**, **flows** (continuous ranking), and **tuned stopping rules**
