@@ -93,26 +93,25 @@ _DEFAULT_SCOPES = [
 # up front, that these tools are only a slice of Rapidata and where to go for more.
 _INSTRUCTIONS = (
     "Rapidata runs human-in-the-loop labeling jobs. These tools cover part of the "
-    "Rapidata platform: classification and comparison job definitions, created as a "
-    "draft that shows its price, and run as a job only after you confirm the cost "
-    "with the user (creating never spends; start_job does). start_job runs on the "
-    "global audience, or on a curated or dashboard-built audience, optionally "
+    "Rapidata platform: classification, comparison and ranking job definitions, "
+    "created as a draft that shows its price, and run as a job only after you confirm "
+    "the cost with the user (creating never spends; start_job does). start_job runs "
+    "on the global audience, or on a curated or dashboard-built audience, optionally "
     "narrowed by country or language. A create tool needs the code at the end of "
-    "get_guide for its job type (classification or comparison), so read that guide "
-    "first.\n\n"
+    "get_guide for its job type (classification, comparison or ranking), so read "
+    "that guide first.\n\n"
     "Media (images, video, audio) goes into a job definition as asset references, "
     "never as URLs or file paths: run it through upload_media first. Pass public "
     "URLs as urls, or files the user attached in ChatGPT as files. For local files, "
     "call upload_media with no arguments: run the curl_command it returns once per "
     "file if you have a shell where the files are, or else give the user its "
     "upload_page_url and call list_uploads once they are done. Then pass each "
-    "reference as media in the datapoints of create_classification_job_definition "
-    "or create_comparison_job_definition. Never substitute placeholder images for "
-    "media you could not upload.\n\n"
+    "reference as media in the datapoints of a create_*_job_definition tool. Never "
+    "substitute placeholder images for media you could not upload.\n\n"
     "Billing is pre-paid, pay-as-you-go for individual (non-organization) accounts, "
     "and new sign-ups get $20 in free credit — so trying these tools out is free.\n\n"
-    "For anything beyond that — other job types (ranking, draw, locate, free text, "
-    "select words), building custom audiences, age, gender or device filters, "
+    "For anything beyond that — other job types (draw, locate, free text, select "
+    "words), building custom audiences, age, gender or device filters, "
     "benchmarks/leaderboards, or richer per-annotator "
     "results — use the full Rapidata Python SDK directly instead of these tools. "
     "The easiest way is to install the official Rapidata skill, which teaches the "
@@ -158,7 +157,7 @@ _OVERVIEW_HTML = """<!doctype html>
      endpoint for <a href="https://rapidata.ai/?utm_source=mcp&amp;utm_medium=referral&amp;utm_campaign=mcp_landing&amp;utm_content=landing">Rapidata</a>.
      It's a machine endpoint meant to be added to an MCP-capable client (Claude,
      Cursor, and others) — not browsed directly. Point your client at it and it
-     can create classification and comparison tasks, run them on a global crowd
+     can create classification, comparison and ranking tasks, run them on a global crowd
      of humans, and read the results.</p>
   <div class="card">
     <strong>Connect</strong>

@@ -18,6 +18,12 @@ functions = [
   "RapidataJobDefinition.estimated_cost",
 ]
 
+[exposed.create_ranking_job_definition]
+functions = [
+  "RapidataJobManager.create_ranking_job_definition",
+  "RapidataJobDefinition.estimated_cost",
+]
+
 [exposed.start_job]
 functions = [
   "RapidataJobManager.get_job_definition_by_id",
@@ -168,12 +174,11 @@ functions = [
 ]
 
 [left_out.other_task_types]
-why = "Locate, draw, select words, free text and ranking each need their own tool; add one when users ask for it."
+why = "Locate, draw, select words and free text each need their own tool; add one when users ask for it."
 functions = [
   "RapidataJobManager.create_draw_job_definition",
   "RapidataJobManager.create_free_text_job_definition",
   "RapidataJobManager.create_locate_job_definition",
-  "RapidataJobManager.create_ranking_job_definition",
   "RapidataJobManager.create_select_words_job_definition",
 ]
 

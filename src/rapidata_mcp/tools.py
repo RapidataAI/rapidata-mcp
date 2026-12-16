@@ -1,10 +1,10 @@
 """The Rapidata MCP tool layer.
 
 Exposes the tools that let an MCP-capable agent run human labeling jobs on
-Rapidata: upload media as asset references, create a classification or comparison
-job definition from them (a draft, no spend), start it on an audience (the single
-money-spending step), follow, pause and resume it, fetch shaped results, and read
-Rapidata's guides.
+Rapidata: upload media as asset references, create a classification, comparison or
+ranking job definition from them (a draft, no spend), start it on an audience (the
+single money-spending step), follow, pause and resume it, fetch shaped results, and
+read Rapidata's guides.
 
 The create step never spends: it produces a *draft job definition* and asks the
 caller to confirm with the user before ``start_job`` runs it on an audience.
@@ -106,6 +106,8 @@ _ADAPTIVE_TYPICAL = (
 
 TASK_FEEDBACK_SCOPE = "job:task-feedback"
 _FEEDBACK_DATAPOINTS = 10
+# The setup review refuses a datapoint with more; it judges a ranking by its first pair.
+_REVIEW_ASSETS = 10
 _FEEDBACK_TIMEOUT_S = 10.0
 _reviews = ThreadPoolExecutor(max_workers=16, thread_name_prefix="task-feedback")
 
@@ -124,9 +126,8 @@ _FORCE_DESCRIPTION = (
 )
 
 _USE_REFERENCES = (
-    "Pass each reference as media in the datapoints of "
-    "create_classification_job_definition or create_comparison_job_definition; "
-    "they take nothing else."
+    "Pass each reference as media in the datapoints of a create_*_job_definition "
+    "tool; they take nothing else."
 )
 
 _NAME_DESCRIPTION = "Internal label; annotators never see it."
@@ -134,6 +135,7 @@ _SETTINGS_DESCRIPTION = "Optional; the guide's 'Every setting of this job type'.
 _SETTINGS = SettingsTable.load()
 ClassificationSettings = _SETTINGS.build_model("classification")
 ComparisonSettings = _SETTINGS.build_model("comparison")
+RankingSettings = _SETTINGS.build_model("ranking")
 
 
 # ChatGPT's file object; its app review rejects a schema that drops one of the four
@@ -192,6 +194,18 @@ class ComparisonDatapoint(TypedDict):
     context: NotRequired[str | None]
     media_context: NotRequired[_MediaContext]
     metadata: NotRequired[dict[str, str] | None]
+
+
+class RankingDatapoint(TypedDict):
+    media: Annotated[
+        list[str],
+        Field(
+            min_length=2,
+            description="The asset references from upload_media to rank, each once.",
+        ),
+    ]
+    context: NotRequired[str | None]
+    media_context: NotRequired[_MediaContext]
 
 
 class TaskFeedback(TypedDict):
@@ -745,6 +759,96 @@ def register_tools(
         )
 
     @mcp.tool(
+        title="Create ranking job definition",
+        annotations=ToolAnnotations(
+            title="Create ranking job definition",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=_OPEN_WORLD,
+        ),
+    )
+    def create_ranking_job_definition(
+        name: Annotated[str, Field(description=_NAME_DESCRIPTION)],
+        instruction: Annotated[
+            str, Field(description="The question annotators answer for each pair.")
+        ],
+        datapoints: Annotated[
+            list[RankingDatapoint],
+            Field(min_length=1, description="One object per ranking."),
+        ],
+        comparison_budget_per_ranking: Annotated[
+            int, Field(ge=1, description="Comparisons per ranking.")
+        ],
+        responses_per_comparison: Annotated[
+            int, Field(ge=1, description="Responses per comparison.")
+        ] = 1,
+        random_comparisons_ratio: Annotated[
+            float, Field(ge=0, le=1, description="Share of random comparisons.")
+        ] = 0.5,
+        settings: Annotated[
+            RankingSettings | None,  # pyright: ignore[reportInvalidTypeForm]
+            Field(description=_SETTINGS_DESCRIPTION),
+        ] = None,
+        force: Annotated[bool, Field(description=_FORCE_DESCRIPTION)] = False,
+        guide_code: Annotated[
+            str | None,
+            Field(description="The code at the end of get_guide('ranking')."),
+        ] = None,
+    ) -> DraftResult:
+        """Draft a ranking job definition: people order items by comparing pairs.
+
+        Read get_guide('ranking') first: it explains every parameter and setting, and
+        ends with the guide_code this tool requires.
+        """
+        guides.require_code("ranking", guide_code)
+        for i, datapoint in enumerate(datapoints):
+            if len(set(datapoint["media"])) < len(datapoint["media"]):
+                raise ValueError(
+                    f"datapoints[{i}].media names an asset twice; a ranking holds "
+                    "each item once."
+                )
+        items = _SdkDatapoints.split(datapoints)
+
+        provider = provider_factory()
+        client = provider.get_client()
+        total_responses = _count_ranking_responses(
+            [len(group) for group in items.media],
+            comparison_budget_per_ranking,
+            responses_per_comparison,
+        )
+        check, feedback = _check_setup(
+            provider,
+            client,
+            task_type="ranking",
+            instruction=instruction,
+            answer_options=None,
+            datapoints=items.shape_for_review(),
+        )
+        if check == "flagged" and not force:
+            return _not_created(name, total_responses, feedback)
+
+        definition = client.job.create_ranking_job_definition(
+            name=name,
+            instruction=instruction,
+            datapoints=items.media,
+            comparison_budget_per_ranking=comparison_budget_per_ranking,
+            responses_per_comparison=responses_per_comparison,
+            random_comparisons_ratio=random_comparisons_ratio,
+            contexts=items.contexts,
+            media_contexts=items.media_contexts,
+            settings=settings.build_sdk_settings() if settings else None,
+        )
+        return _draft_result(
+            client,
+            definition,
+            total_responses,
+            responses_per_comparison,
+            check,
+            feedback,
+        )
+
+    @mcp.tool(
         title="Start job",
         annotations=ToolAnnotations(
             title="Start job",
@@ -1077,10 +1181,10 @@ def register_tools(
             GuideTopic,
             Field(
                 description=(
-                    "classification or comparison: everything to design that job "
-                    "definition, its settings and its results. filters: countries and "
-                    "languages. reference: stopping rules and result fields. errors, "
-                    "billing, capabilities (features enabled per organization)."
+                    "classification, comparison or ranking: everything to design that "
+                    "job definition, its settings and its results. filters: countries "
+                    "and languages. reference: stopping rules and result fields. "
+                    "errors, billing, capabilities (features enabled per organization)."
                 )
             ),
         ],
@@ -1167,7 +1271,7 @@ def _check_setup(
     provider: ClientProvider,
     client: RapidataClient,
     *,
-    task_type: Literal["classify", "compare"],
+    task_type: Literal["classify", "compare", "ranking"],
     instruction: str,
     answer_options: list[str] | None,
     datapoints: list[dict[str, Any]],
@@ -1237,7 +1341,10 @@ class _SdkDatapoints:
 
     @classmethod
     def split(
-        cls, datapoints: Sequence[Datapoint] | Sequence[ComparisonDatapoint]
+        cls,
+        datapoints: Sequence[Datapoint]
+        | Sequence[ComparisonDatapoint]
+        | Sequence[RankingDatapoint],
     ) -> _SdkDatapoints:
         media: list[Any] = []
         contexts: list[str | None] = []
@@ -1271,13 +1378,16 @@ class _SdkDatapoints:
 
     def shape_for_review(self) -> list[dict[str, Any]]:
         """Each datapoint as the setup review takes it: its media and its context."""
-        return [
-            {
-                "assets": [_get_name(a) for a in (m if isinstance(m, list) else [m])],
-                "context": self.contexts[i] if self.contexts else None,
-            }
-            for i, m in enumerate(self.media)
-        ]
+        shaped = []
+        for i, item in enumerate(self.media):
+            names = [_get_name(a) for a in (item if isinstance(item, list) else [item])]
+            shaped.append(
+                {
+                    "assets": names[:_REVIEW_ASSETS],
+                    "context": self.contexts[i] if self.contexts else None,
+                }
+            )
+        return shaped
 
 
 def _make_asset(reference: str, where: str) -> UploadedAsset:
@@ -1288,6 +1398,27 @@ def _make_asset(reference: str, where: str) -> UploadedAsset:
 
 def _get_name(asset: str | UploadedAsset) -> str:
     return asset if isinstance(asset, str) else asset.name
+
+
+def _count_ranking_responses(
+    group_sizes: list[int], budget: int, responses_per_comparison: int
+) -> int:
+    """Responses the SDK's ranking workflow collects. Up to the threshold, each ranking
+    compares every pair as often as the largest ranking's budget per pair allows."""
+    from rapidata.rapidata_client.workflow._multi_ranking_workflow import (
+        FULL_PERMUTATION_GROUP_SIZE_THRESHOLD,
+    )
+
+    largest = max(group_sizes)
+    if largest > FULL_PERMUTATION_GROUP_SIZE_THRESHOLD:
+        return len(group_sizes) * budget * responses_per_comparison
+    per_pair = max(1, budget // _count_pairs(largest))
+    pairs = sum(_count_pairs(size) for size in group_sizes)
+    return pairs * per_pair * responses_per_comparison
+
+
+def _count_pairs(size: int) -> int:
+    return size * (size - 1) // 2
 
 
 def _max_responses(stopping: int | AdaptiveStopping) -> int:
