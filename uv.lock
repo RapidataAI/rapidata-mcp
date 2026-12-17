@@ -1712,7 +1712,7 @@ wheels = [
 
 [[package]]
 name = "rapidata"
-version = "3.34.6"
+version = "3.34.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "authlib" },
@@ -1731,9 +1731,9 @@ dependencies = [
     { name = "requests" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e6/e7/81b485ae4f27ad968f38d2b5c5fdf90ba856ca8beee4f8503a3cebb5b63f/rapidata-3.34.6.tar.gz", hash = "sha256:ca243985a1dc4ed978cb91cbe31be337e321107c0ab884962da3b6ade62480f9", size = 1249745, upload-time = "2026-12-16T10:15:29.331Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b6/c4/a49673c3e1c43aa934a1bd344c02a55cd152aaab837ae09987b3d14eea51/rapidata-3.34.7.tar.gz", hash = "sha256:8cab01aa45a8b3578e79d526bf24b6a58c9a3056661921143da647680068988d", size = 1250385, upload-time = "2026-12-17T10:09:27.247Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9b/31/cfaecd577ff0a33cf56b42ff1093a5c8f1fceb00acdbc02d53d83ddc3cdc/rapidata-3.34.6-py3-none-any.whl", hash = "sha256:22fd651581b4cbcec69cb54aa9aef8b7d7c3211334e6aa926c3def19e8b334f0", size = 4133595, upload-time = "2026-12-16T10:15:26.977Z" },
+    { url = "https://files.pythonhosted.org/packages/11/59/7cccc6869cfe3276439295aa4dc1e760811422d14d5ea225fa5c1174f028/rapidata-3.34.7-py3-none-any.whl", hash = "sha256:1e264696f18c2330c12ce4356eff61d5ce4d8f4ca5d2d09153af1c397814dd09", size = 4134322, upload-time = "2026-12-17T10:09:25.047Z" },
 ]
 
 [[package]]
@@ -1772,7 +1772,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.27.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.27.0" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8.0" },
-    { name = "rapidata", specifier = "==3.34.6" },
+    { name = "rapidata", specifier = "==3.34.7" },
     { name = "starlette", specifier = ">=0.40.0" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0" },
     { name = "typing-extensions", specifier = ">=4.12" },
