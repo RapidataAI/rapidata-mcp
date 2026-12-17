@@ -39,6 +39,7 @@ def _code_of(topic: str) -> str:
 CLASSIFICATION_CODE = _code_of("classification")
 COMPARISON_CODE = _code_of("comparison")
 RANKING_CODE = _code_of("ranking")
+ANNOTATION_CODE = _code_of("annotation")
 
 
 def _references(count: int) -> list[str]:
@@ -83,6 +84,7 @@ class FakeJobs:
     create_classification_job_definition = _create
     create_compare_job_definition = _create
     create_ranking_job_definition = _create
+    create_free_text_job_definition = _create
 
     def get_job_definition_by_id(self, job_definition_id: str) -> FakeDefinition:
         return FakeDefinition(id=job_definition_id, name="n", _job_details_page="u")
@@ -1087,6 +1089,8 @@ def _names_table() -> dict[str, Any]:
     [
         ("create_classification_job_definition", "classification"),
         ("create_comparison_job_definition", "comparison"),
+        ("create_ranking_job_definition", "ranking"),
+        ("create_free_text_job_definition", "free_text"),
     ],
 )
 def test_each_create_tool_takes_the_settings_the_name_table_gives_its_job_type(
@@ -1266,6 +1270,72 @@ def test_ranking_results_drop_the_detail_inside_each_matchup_unless_asked():
     assert detailed["results"][0]["results"] == [matchup]
 
 
+def test_a_free_text_definition_takes_the_classification_datapoints():
+    import rapidata
+
+    mcp, provider = _server()
+
+    _call(
+        mcp,
+        "create_free_text_job_definition",
+        guide_code=ANNOTATION_CODE,
+        name="n",
+        instruction="What is in this image?",
+        datapoints=[
+            {"media": REF_A, "context": "a shop", "metadata": {"row": "1"}},
+            {"media": REF_B, "media_context": [REF_A]},
+        ],
+        settings={"keyboard_numeric": True, "free_text_max_characters": 200},
+    )
+
+    [created] = provider.client.job.created
+    assert [d.name for d in created["datapoints"]] == [REF_A, REF_B]
+    assert created["responses_per_datapoint"] == 10
+    assert created["contexts"] == ["a shop", None]
+    assert created["media_contexts"] == [None, [rapidata.UploadedAsset(REF_A)]]
+    assert created["private_metadata"] == [{"row": "1"}, None]
+    assert [type(s).__name__ for s in created["settings"]] == [
+        "FreeTextMaxCharactersSetting",
+        "KeyboardNumericSetting",
+    ]
+    [review] = provider.feedback.requests
+    assert review["taskType"] == "freeText"
+    assert review.get("answerOptions") is None
+
+
+def test_a_text_only_free_text_question_is_asked_on_the_placeholder():
+    mcp, provider = _server()
+
+    result = _call(
+        mcp,
+        "create_free_text_job_definition",
+        guide_code=ANNOTATION_CODE,
+        name="n",
+        instruction="What would you like to ask an AI?",
+        responses_per_datapoint=25,
+    )
+
+    [created] = provider.client.job.created
+    assert created["datapoints"] == [tools._PLACEHOLDER_IMAGE_URL]
+    assert result["total_responses"] == 25
+
+
+def test_a_free_text_definition_refuses_a_setting_only_comparison_takes():
+    mcp, provider = _server()
+
+    with pytest.raises(ToolError, match="settings"):
+        _call(
+            mcp,
+            "create_free_text_job_definition",
+            guide_code=ANNOTATION_CODE,
+            name="n",
+            instruction="What is in this image?",
+            datapoints=[{"media": REF_A}],
+            settings={"allow_neither_both": True},
+        )
+    assert provider.client.job.created == []
+
+
 def _guide(mcp: FastMCP, topic: str) -> str:
     [content] = asyncio.run(mcp.call_tool("get_guide", {"topic": topic}))
     assert isinstance(content, TextContent)
@@ -1299,27 +1369,34 @@ _TOOL_NAME = re.compile(
 )
 
 
+def _list_offered_job_types(listed: dict[str, Any]) -> set[str]:
+    """The job types a create tool here makes, by the name table's task names."""
+    created = re.compile(r"create_([a-z_]+)_job_definition")
+    return {m[1] for name in listed if (m := created.fullmatch(name))}
+
+
 @pytest.mark.parametrize("topic", GUIDE_TOPICS)
 def test_a_served_guide_names_only_tools_and_settings_this_server_has(topic):
     mcp, _ = _server()
     listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
-    settings_of = {
-        "classification": set(tools.ClassificationSettings.model_fields),
-        "comparison": set(tools.ComparisonSettings.model_fields),
-        "ranking": set(tools.RankingSettings.model_fields),
+    table = _names_table()
+    offered = _list_offered_job_types(listed)
+    guided = set(table["guide"].get(topic, {}).get("tasks", offered))
+    rows = {n: r for n, r in table["setting"].items() if r.get("mcp") is not False}
+    # The guide may name a setting of its own job types that have no tool here yet.
+    allowed = {n for n, r in rows.items() if guided & offered & set(r["tasks"])} | {
+        n for n, r in rows.items() if set(r["tasks"]) <= guided - offered
     }
-    any_settings = set().union(*settings_of.values())
 
     text = _guide(mcp, topic)
 
     assert set(_TOOL_NAME.findall(text)) <= set(listed)
-    named_settings = set(re.findall(r"settings\.([a-z_]+)", text))
-    assert named_settings <= settings_of.get(topic, any_settings)
+    assert set(re.findall(r"settings\.([a-z_]+)", text)) <= allowed
     assert set(re.findall(r"filters\.([a-z_]+)", text)) <= {"countries", "languages"}
 
 
 @pytest.mark.parametrize(
-    "topic", ["annotation", "settings", "audiences", "benchmarks", "flows"]
+    "topic", ["settings", "audiences", "benchmarks", "flows"]
 )
 def test_a_guide_for_tools_this_server_lacks_is_not_served(topic):
     mcp, _ = _server()
@@ -1376,6 +1453,11 @@ def test_a_capabilities_lookup_that_fails_says_so():
                 "comparison_budget_per_ranking": 10,
             },
         ),
+        (
+            "create_free_text_job_definition",
+            "annotation",
+            {"datapoints": [{"media": REF_A}]},
+        ),
     ],
 )
 def test_a_create_call_without_its_guide_code_is_refused(
@@ -1422,4 +1504,5 @@ def test_every_gated_tool_names_a_served_guide_and_never_shows_its_code():
         "create_classification_job_definition": "classification",
         "create_comparison_job_definition": "comparison",
         "create_ranking_job_definition": "ranking",
+        "create_free_text_job_definition": "annotation",
     }

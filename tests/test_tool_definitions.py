@@ -49,6 +49,7 @@ def test_no_schema_carries_a_title():
         ("create_classification_job_definition", "classification"),
         ("create_comparison_job_definition", "comparison"),
         ("create_ranking_job_definition", "ranking"),
+        ("create_free_text_job_definition", "annotation"),
     ],
 )
 def test_the_guide_explains_every_setting_the_tool_takes(tool, topic):
